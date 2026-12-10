@@ -1,0 +1,218 @@
+# AirPlay 1 Receiver mit einstellbarer Latenz – Plugin für Music Assistant
+
+Ein Plugin-Provider für [Music Assistant](https://music-assistant.io), mit dem iPhone, iPad, Mac
+oder iTunes per **klassischem AirPlay (AirPlay 1 / RAOP)** Musik an Music Assistant senden können.
+Jeder ausgewählte Music-Assistant-Player erscheint als eigener AirPlay-Empfänger. Was dorthin
+gestreamt wird, spielt auf diesem Player, inklusive Titel, Interpret, Album, Cover und Lautstärke.
+
+Den Empfang übernimmt [shairport-sync](https://github.com/mikebrady/shairport-sync). Das Plugin
+baut auf dem eingebauten Plugin „AirPlay Receiver“ von Music Assistant auf und ergänzt es um
+**einstellbare Latenz direkt in der Music-Assistant-Oberfläche**.
+
+| | eingebauter AirPlay Receiver | dieses Plugin |
+|---|---|---|
+| AirPlay 1 über shairport-sync | ✅ | ✅ |
+| ein Empfänger pro Player, Metadaten, Cover, Lautstärke | ✅ | ✅ |
+| Latenz-Offset in der GUI | ❌ | ✅ |
+| Latenz-Offset pro Player | ❌ | ✅ |
+| feste AirPlay-Latenz | ❌ | ✅ (erweitert) |
+| Timeout für das Sitzungsende | ❌ | ✅ (erweitert) |
+
+## Warum Latenz einstellen?
+
+Ein AirPlay-1-Sender gibt eine Latenz vor, meist etwa 2 Sekunden, und verzögert sein **eigenes
+Video** um genau diese Zeit. shairport-sync gibt den Ton passend zu dieser Latenz aus. Danach
+kommen aber noch die Verarbeitung in Music Assistant und die Puffer der Lautsprecher (Sonos,
+Chromecast, Snapcast, AirPlay-Lautsprecher …) dazu. Dadurch läuft der Ton dem Bild hinterher.
+
+Mit dem **Latenz-Offset** gibt shairport-sync den Ton früher (negativer Wert) oder später
+(positiver Wert) an Music Assistant weiter. Technisch landet der Wert als
+`general.audio_backend_latency_offset_in_seconds` in der shairport-sync-Konfiguration jedes
+Empfängers.
+
+## Einstellungen
+
+| Einstellung | Schlüssel | Bereich | Standard | Wirkung |
+|---|---|---|---|---|
+| Verbundene Wiedergabegeräte | `connected_players` | – | leer | Player, die als AirPlay-Empfänger erscheinen |
+| Angegebener Gerätename | `publish_name_template` | – | `Player \| Music Assistant` | Name in der AirPlay-Liste |
+| **Latenz-Offset (ms)** | `latency_offset_ms` | −1900 … 2000 | 0 | → `audio_backend_latency_offset_in_seconds` |
+| **Latenz-Offset pro Player** | `player_latency_offsets` | Text | leer | ersetzt den globalen Offset für einzelne Player |
+| Feste AirPlay-Latenz (ms) *(erweitert)* | `fixed_latency_ms` | 0, 100 … 7600 | 0 = Latenz des Senders | → `latencies.default` (in Frames bei 44,1 kHz) |
+| Sitzungsende nach Stille (s) *(erweitert)* | `active_state_timeout` | 1 … 60 | 10 | → `sessioncontrol.active_state_timeout` |
+
+**Format für „Latenz-Offset pro Player“:** `Playername oder Player-ID = Offset in ms`, mehrere
+Einträge mit `;` getrennt. Groß-/Kleinschreibung ist egal, ein angehängtes `ms` auch:
+
+```
+Küche = -800; Wohnzimmer = -1200; media_player.bad = -300
+```
+
+**Hinweise**
+
+- Beim Speichern lädt Music Assistant das Plugin neu. Die Empfänger starten mit den neuen Werten
+  neu, eine laufende AirPlay-Sitzung bricht dabei kurz ab.
+- Der Offset kann nicht kleiner werden als die Latenz des Senders. Darum liegt die Untergrenze bei
+  −1900 ms. Bei einer festen Latenz sorgt das Plugin dafür, dass Latenz plus Offset mindestens
+  100 ms bleibt, und schreibt eine Warnung ins Log.
+- Die **feste Latenz** ist in shairport-sync als veraltet markiert. Sie ersetzt die Latenz des
+  Senders, sodass Bild und Ton auf dem Sender auseinanderlaufen können. Nutze sie nur, wenn ein
+  Sender eine unpassende Latenz meldet. Für normale Fälle reicht der Offset.
+- Die aktive Latenz steht beim Start jedes Empfängers im Log, z. B.
+  `Starting AirPlay 1 receiver 'Küche | Music Assistant' on port 7123 (latency: sender latency, offset -800 ms)`.
+
+### Latenz einmessen
+
+1. Spiele auf dem iPhone ein Video mit klar hörbaren Ereignissen ab (z. B. ein Lippensynchron-
+   oder „Sync-Test“-Video) und sende es per AirPlay an den Empfänger.
+2. Läuft der Ton dem Bild hinterher, mach den Offset negativer, z. B. in 100-ms-Schritten
+   (−500, −600 …).
+3. Wenn verschiedene Lautsprecher unterschiedlich verzögern, trag eigene Werte pro Player ein.
+
+## Voraussetzungen
+
+- Music Assistant Server, aktuelle Version (getestet gegen `music-assistant/server` @ `d3d40b6`,
+  Python 3.14 / `music-assistant-models` 1.1.262).
+- shairport-sync **5.6.3 oder neuer**, als **klassischer AirPlay-Build** (nicht AirPlay 2) mit
+  Pipe-Backend und Metadaten. Das Docker-Image und das Home-Assistant-Add-on von Music Assistant
+  bringen diesen Build schon mit, weil das eingebaute Plugin ihn ebenfalls braucht. Für andere
+  Systeme siehe [airplay1_receiver/bin/README.md](airplay1_receiver/bin/README.md). Mit der
+  Umgebungsvariable `MA_AIRPLAY1_SHAIRPORT_SYNC=/pfad/zu/shairport-sync` lässt sich ein
+  bestimmter Build vorgeben.
+
+## Installation
+
+Das Repository folgt dem Layout, das der **Community-Katalog** von Music Assistant erwartet:
+ein Ordner auf oberster Ebene, der wie die Domain heißt (`airplay1_receiver/`) und eine
+`manifest.json`, eine `strings.json` und `translations/` enthält.
+
+### A) Über den Community-Katalog (Ziel)
+
+Sobald das Repository auf GitHub liegt und in der Registry von Music Assistant gelistet ist:
+*Einstellungen → Community-Katalog* einschalten, „AirPlay 1 Receiver (adjustable latency)“
+installieren und anschließend als Plugin hinzufügen. Updates kommen dann über den Katalog.
+Vorher die Platzhalter `OWNER` in `airplay1_receiver/manifest.json` (`documentation`,
+`support_url`) durch den eigenen GitHub-Namen ersetzen und `codeowners` eintragen.
+
+### B) Dev-Modus (Entwicklung, ohne Katalog)
+
+Music Assistant lädt Provider aus beliebigen Ordnern, wenn der Server im Dev-Modus läuft:
+
+```bash
+PYTHONDEVMODE=1 python -m music_assistant --dev-providers-dir /pfad/zu/diesem/repo
+```
+
+### C) In eine bestehende Installation kopieren
+
+```bash
+scripts/install.sh --python /pfad/zur/venv/bin/python
+```
+
+oder in einen laufenden Docker-Container (hier `music-assistant`):
+
+```bash
+scripts/install.sh --container music-assistant && docker restart music-assistant
+```
+
+Das Plugin liegt dann im `providers`-Ordner des Servers und ist nach einem Server-Update
+(neuer Container) wieder weg. Danach das Skript erneut ausführen.
+
+**Dauerhaft mit Docker Compose:** den Ordner als Volume in den Provider-Ordner des Images
+einhängen. Den Pfad zeigt
+`docker exec music-assistant python3 -c "import os, music_assistant.providers as p; print(os.path.dirname(p.__file__))"`.
+
+```yaml
+services:
+  music-assistant:
+    image: ghcr.io/music-assistant/server:latest
+    network_mode: host
+    volumes:
+      - ./data:/data
+      - ./ma-airplay1-receiver/airplay1_receiver:<PROVIDER_ORDNER>/airplay1_receiver:ro
+```
+
+Danach in Music Assistant: *Einstellungen → Plugins → hinzufügen → AirPlay 1 Receiver
+(adjustable latency)* auswählen, Player wählen und die Latenz einstellen.
+
+### Wichtig: eigene Empfänger nicht als AirPlay-Lautsprecher anzeigen
+
+Der AirPlay-**Player**-Provider von Music Assistant erkennt die Empfänger des eingebauten
+Plugins und blendet sie aus. Das passiert bisher nur für die Domain `airplay_receiver`. Ohne
+Anpassung erscheinen die Empfänger dieses Plugins deshalb zusätzlich als AirPlay-Lautsprecher.
+Wer so einen Lautsprecher auswählt, streamt Music Assistant an sich selbst.
+
+- **Workaround:** diese Lautsprecher in Music Assistant deaktivieren (*Einstellungen → Player*).
+- **Saubere Lösung:** [patches/airplay-ignore-airplay1-receiver.patch](patches/airplay-ignore-airplay1-receiver.patch)
+  bringt dem AirPlay-Provider die Domain `airplay1_receiver` bei. Diese drei Zeilen sollten
+  als Pull Request an `music-assistant/server` gehen. Die Ports werden genauso berechnet wie
+  beim eingebauten Plugin, damit die Erkennung über den Port sofort funktioniert.
+
+Den eingebauten „AirPlay Receiver“ und dieses Plugin **nicht für dieselben Player** gleichzeitig
+aktivieren. Sonst erscheinen zwei Empfänger mit ähnlichem Namen.
+
+## Aufbau
+
+```
+airplay1_receiver/            ← der Provider (Ordnername = Domain)
+├── manifest.json             Typ "plugin", Domain airplay1_receiver, provides audio_source
+├── __init__.py               setup() → AirPlay1ReceiverProvider
+├── provider.py               Provider: shairport-sync-Prozesse, Player-Lebenszyklus, mDNS,
+│                             AudioSource, Metadaten, Latenz-Einstellungen
+├── shairport.py              reine Logik ohne MA-Abhängigkeit: Latenz-Validierung,
+│                             Config-Rendering, Ports, Versionsprüfung (unit-getestet)
+├── metadata.py               Parser für die Metadaten-Pipe von shairport-sync
+├── helpers.py                findet und prüft das shairport-sync-Binary
+├── strings.json              GUI-Texte (Englisch)
+├── translations/de.json      GUI-Texte (Deutsch)
+├── icon.svg
+└── bin/
+    ├── shairport-sync.conf   Konfigurations-Vorlage pro Empfänger (inkl. Latenz-Platzhaltern)
+    └── README.md
+patches/                      Patch für den AirPlay-Player-Provider von MA
+scripts/install.sh            Installation in eine bestehende MA-Installation / einen Container
+tests/                        Unit-Tests (nur Standardbibliothek) + Integrationstests
+```
+
+**Ablauf:** Für jeden verbundenen Player startet das Plugin einen eigenen
+`shairport-sync`-Prozess mit eigener Konfigurationsdatei, eigenem Port (7000–7999, stabil aus
+Instanz- und Player-ID berechnet) und zwei FIFOs (Audio als PCM s16le 44,1 kHz, Metadaten).
+shairport-sync gibt seinen mDNS-Dienst über die Metadaten-Pipe weiter, und Music Assistant
+veröffentlicht ihn mit dem eigenen Zeroconf. Beginnt ein Sender zu streamen (`abeg`), startet
+das Plugin auf dem Player die Wiedergabe der `AudioSource`. Pause, Fortsetzen, Stopp,
+Lautstärke, Titel und Cover folgen dem Sender.
+
+## Entwicklung
+
+Unit-Tests (Python ≥ 3.13, keine Abhängigkeiten):
+
+```bash
+python3 -m unittest discover -s tests -p "test_shairport.py"
+```
+
+Integrationstests gegen einen echten Server (Python 3.14, MA-Server-Checkout im venv):
+
+```bash
+python3.14 -m venv .venv && source .venv/bin/activate
+pip install -e "/pfad/zu/music-assistant-server[test]"
+pytest tests
+```
+
+`tests/conftest.py` bindet `music_assistant.testing` ein. Dessen `mass`-Fixture startet einen
+Server im Dev-Modus, der die Provider dieses Repositorys lädt.
+
+## Später in Music Assistant integrieren
+
+1. **Community-Katalog (empfohlen):** Repository auf GitHub veröffentlichen, Platzhalter im
+   Manifest ersetzen, Releases taggen und die Aufnahme in die Registry von Music Assistant
+   beantragen. Das Layout passt bereits.
+2. **Patch für den AirPlay-Player-Provider** als PR einreichen (siehe oben).
+3. **Alternativ upstream:** Die Latenz-Einstellungen sind bewusst klein gehalten
+   (`shairport.py`, `latency_config_entries()`, Platzhalter in `shairport-sync.conf`). Sie
+   lassen sich als PR direkt in das eingebaute Plugin `airplay_receiver` übernehmen. Dann
+   braucht es kein separates Plugin mehr.
+
+## Lizenz
+
+Apache License 2.0, siehe [LICENSE](LICENSE) und [NOTICE](NOTICE). `provider.py` und
+`metadata.py` stammen aus dem AirPlay-Receiver-Plugin von Music Assistant (ebenfalls
+Apache-2.0) und wurden erweitert.

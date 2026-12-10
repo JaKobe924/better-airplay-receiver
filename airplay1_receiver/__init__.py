@@ -1,0 +1,35 @@
+"""
+AirPlay 1 Receiver plugin for Music Assistant, with adjustable latency.
+
+Receives classic AirPlay (AirPlay 1 / RAOP) audio streams with shairport-sync and makes
+them available as an audio source on Music Assistant players. Every connected player is
+advertised as its own AirPlay receiver. Unlike the built-in AirPlay Receiver, the latency
+of shairport-sync can be adjusted in the settings of the plugin: globally, per player,
+or as a fixed AirPlay latency.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from .provider import AirPlay1ReceiverProvider
+from .shairport import airplay_receiver_ports
+
+if TYPE_CHECKING:
+    from music_assistant.mass import MusicAssistant
+    from music_assistant.models import ProviderInstanceType
+    from music_assistant_models.config_entries import ProviderConfig
+    from music_assistant_models.provider import ProviderManifest
+
+__all__ = [
+    "AirPlay1ReceiverProvider",
+    "airplay_receiver_ports",
+    "setup",
+]
+
+
+async def setup(
+    mass: MusicAssistant, manifest: ProviderManifest, config: ProviderConfig
+) -> ProviderInstanceType:
+    """Initialize provider(instance) with given configuration."""
+    return AirPlay1ReceiverProvider(mass, manifest, config)

@@ -1,0 +1,182 @@
+"""
+Unit tests of the pure shairport-sync helpers (latency, config rendering, ports, versions).
+
+They need nothing but the standard library:
+
+    python3 -m unittest discover -s tests -p "test_shairport.py"
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PROVIDER = ROOT / "airplay1_receiver"
+
+# load shairport.py on its own: importing the package would need Music Assistant
+_spec = importlib.util.spec_from_file_location("airplay1_shairport", PROVIDER / "shairport.py")
+assert _spec and _spec.loader
+sps = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = sps
+_spec.loader.exec_module(sps)
+
+TEMPLATE = (PROVIDER / "bin" / "shairport-sync.conf").read_text(encoding="utf-8")
+
+
+def render(latency: object, **kwargs: object) -> str:
+    """Render the real template with test values."""
+    values: dict[str, object] = {
+        "name": "Kitchen | Music Assistant",
+        "port": 7123,
+        "metadata_pipe": "/tmp/meta",
+        "audio_pipe": "/tmp/audio",
+        "default_volume": -12.0,
+        "latency": latency,
+    }
+    values.update(kwargs)
+    return sps.render_shairport_config(TEMPLATE, **values)
+
+
+class LatencySettingsTest(unittest.TestCase):
+    """Validation of the latency values from the GUI."""
+
+    def test_defaults(self) -> None:
+        latency = sps.LatencySettings.from_values()
+        self.assertEqual(latency.offset_ms, 0)
+        self.assertEqual(latency.fixed_ms, 0)
+        self.assertIsNone(latency.fixed_frames)
+        self.assertEqual(latency.warnings, ())
+
+    def test_offset_is_used_and_converted(self) -> None:
+        latency = sps.LatencySettings.from_values(offset_ms=-850)
+        self.assertEqual(latency.offset_ms, -850)
+        self.assertAlmostEqual(latency.offset_seconds, -0.85)
+
+    def test_offset_accepts_strings_and_floats(self) -> None:
+        self.assertEqual(sps.LatencySettings.from_values(offset_ms="-300").offset_ms, -300)
+        self.assertEqual(sps.LatencySettings.from_values(offset_ms=120.4).offset_ms, 120)
+        self.assertEqual(sps.LatencySettings.from_values(offset_ms="garbage").offset_ms, 0)
+
+    def test_offset_is_clamped(self) -> None:
+        low = sps.LatencySettings.from_values(offset_ms=-5000)
+        high = sps.LatencySettings.from_values(offset_ms=9000)
+        self.assertEqual(low.offset_ms, sps.LATENCY_OFFSET_MIN_MS)
+        self.assertEqual(high.offset_ms, sps.LATENCY_OFFSET_MAX_MS)
+        self.assertTrue(low.warnings)
+        self.assertTrue(high.warnings)
+
+    def test_player_offset_replaces_global_offset(self) -> None:
+        latency = sps.LatencySettings.from_values(offset_ms=-500, player_offset_ms=-1200)
+        self.assertEqual(latency.offset_ms, -1200)
+
+    def test_fixed_latency_in_frames(self) -> None:
+        latency = sps.LatencySettings.from_values(fixed_ms=2000)
+        self.assertEqual(latency.fixed_frames, 88200)
+
+    def test_fixed_latency_is_clamped(self) -> None:
+        self.assertEqual(sps.LatencySettings.from_values(fixed_ms=20).fixed_ms, 100)
+        self.assertEqual(sps.LatencySettings.from_values(fixed_ms=99999).fixed_ms, 7600)
+        self.assertEqual(sps.LatencySettings.from_values(fixed_ms=-3).fixed_ms, 0)
+        frames = sps.LatencySettings.from_values(fixed_ms=7600).fixed_frames
+        self.assertLessEqual(frames, sps.FIXED_LATENCY_MAX_FRAMES)
+
+    def test_fixed_latency_keeps_minimum_total(self) -> None:
+        latency = sps.LatencySettings.from_values(offset_ms=-900, fixed_ms=500)
+        self.assertEqual(latency.fixed_ms + latency.offset_ms, sps.MIN_EFFECTIVE_LATENCY_MS)
+        self.assertTrue(latency.warnings)
+
+    def test_equality_ignores_warnings(self) -> None:
+        self.assertEqual(
+            sps.LatencySettings.from_values(offset_ms=-5000),
+            sps.LatencySettings(offset_ms=sps.LATENCY_OFFSET_MIN_MS),
+        )
+
+
+class PlayerOffsetsTest(unittest.TestCase):
+    """Parsing of the per-player offsets text field."""
+
+    def test_parse(self) -> None:
+        offsets = sps.parse_player_latency_offsets(
+            "Küche = -800; Wohnzimmer: -1200ms\n# comment\nbroken line; media_player.bad=+150"
+        )
+        self.assertEqual(offsets, {"küche": -800, "wohnzimmer": -1200, "media_player.bad": 150})
+
+    def test_empty(self) -> None:
+        self.assertEqual(sps.parse_player_latency_offsets(None), {})
+        self.assertEqual(sps.parse_player_latency_offsets(""), {})
+
+    def test_list_value(self) -> None:
+        self.assertEqual(sps.parse_player_latency_offsets(["a=1", "b=-2"]), {"a": 1, "b": -2})
+
+    def test_lookup_by_id_then_name(self) -> None:
+        offsets = sps.parse_player_latency_offsets("player_1 = -100; Kitchen = -200")
+        self.assertEqual(sps.player_offset_for(offsets, "player_1", "Kitchen"), -100)
+        self.assertEqual(sps.player_offset_for(offsets, "player_2", "kitchen"), -200)
+        self.assertIsNone(sps.player_offset_for(offsets, "player_3", "Bath"))
+
+
+class RenderConfigTest(unittest.TestCase):
+    """The rendered shairport-sync configuration."""
+
+    def test_no_placeholders_left(self) -> None:
+        content = render(sps.LatencySettings.from_values(offset_ms=-750, fixed_ms=1500))
+        self.assertNotRegex(content, r"\{[A-Z_]+\}")
+
+    def test_latency_offset(self) -> None:
+        content = render(sps.LatencySettings.from_values(offset_ms=-750))
+        self.assertIn("audio_backend_latency_offset_in_seconds = -0.750;", content)
+        self.assertNotIn("latencies =", content)
+
+    def test_fixed_latency_block(self) -> None:
+        content = render(sps.LatencySettings.from_values(fixed_ms=1000))
+        self.assertIn("latencies =\n{\n\tdefault = 44100;\n};", content)
+
+    def test_values(self) -> None:
+        content = render(sps.LatencySettings(), active_state_timeout=99)
+        self.assertIn('name = "Kitchen | Music Assistant";', content)
+        self.assertIn("port = 7123;", content)
+        self.assertIn("default_airplay_volume = -12.0;", content)
+        self.assertIn('pipe_name = "/tmp/meta";', content)
+        self.assertIn('name = "/tmp/audio";', content)
+        self.assertIn("active_state_timeout = 60.0;", content)
+
+    def test_name_is_escaped(self) -> None:
+        content = render(sps.LatencySettings(), name='Bad "name" \\ here')
+        self.assertIn('name = "Bad \\"name\\" \\\\ here";', content)
+
+    def test_braces_balanced(self) -> None:
+        content = render(sps.LatencySettings.from_values(fixed_ms=800))
+        self.assertEqual(content.count("{"), content.count("}"))
+
+
+class MiscTest(unittest.TestCase):
+    """Ports, volume and version checks."""
+
+    def test_ports_stable_and_unique(self) -> None:
+        ids = [f"player_{i}" for i in range(50)]
+        ports = sps.airplay_receiver_ports("inst", ids)
+        self.assertEqual(ports, sps.airplay_receiver_ports("inst", reversed(ids)))
+        self.assertEqual(len(set(ports.values())), 50)
+        self.assertTrue(all(7000 <= port <= 7999 for port in ports.values()))
+
+    def test_volume(self) -> None:
+        self.assertEqual(sps.airplay_volume_from_percent(100), 0.0)
+        self.assertEqual(sps.airplay_volume_from_percent(0), -30.0)
+        self.assertEqual(sps.airplay_volume_from_percent(None), 0.0)
+        self.assertEqual(sps.airplay_volume_from_percent(150), 0.0)
+
+    def test_versions(self) -> None:
+        good = "5.6.3-FFmpeg-OpenSSL-stdout-pipe-metadata-sysconfdir:/etc"
+        self.assertTrue(sps.is_supported_version(good))
+        self.assertTrue(sps.is_supported_version("5.7-OpenSSL-pipe-metadata"))
+        self.assertFalse(sps.is_supported_version("5.6.2-OpenSSL-pipe-metadata"))
+        self.assertFalse(sps.is_supported_version("5.6.3-AirPlay2-OpenSSL-pipe-metadata"))
+        self.assertFalse(sps.is_supported_version("5.6.3-OpenSSL-alsa-metadata"))
+        self.assertFalse(sps.is_supported_version("nonsense"))
+
+
+if __name__ == "__main__":
+    unittest.main()

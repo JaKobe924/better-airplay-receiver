@@ -1,0 +1,32 @@
+{
+  "config_entries": {
+    "connected_players": {
+      "label": "[%key:common::config_entries::connected_players::label%]",
+      "description": "The Music Assistant players to expose via AirPlay 1. Every selected player is advertised as its own AirPlay receiver; audio streamed to it plays on that player. Leave empty to keep the receiver idle."
+    },
+    "publish_name_template": {
+      "label": "[%key:common::config_entries::publish_name_template::label%]",
+      "description": "How each receiver shown in the AirPlay device list is named, based on the connected player's name."
+    },
+    "latency_offset_ms": {
+      "label": "Latency offset (ms)",
+      "description": "Added to the latency the AirPlay sender asks for (about 2000 ms for classic AirPlay). Negative values hand the audio to Music Assistant earlier, to make up for the delay of Music Assistant and your speakers, e.g. to keep audio in sync with video on the sending device. Positive values delay the audio. Range -1900 to 2000 ms. Saving restarts the receivers."
+    },
+    "player_latency_offsets": {
+      "label": "Latency offset per player",
+      "description": "Optional: a latency offset for single players that replaces the global offset, as 'player name or id = offset in ms', separated by ';'. Example: 'Kitchen = -800; Living room = -1200'."
+    },
+    "fixed_latency_ms": {
+      "label": "Fixed AirPlay latency (ms)",
+      "description": "Advanced: overrides the latency the AirPlay sender asks for (100 to 7600 ms). 0 uses the latency of the sender, which is recommended: senders delay their own video by the latency they ask for, a fixed latency can make audio and video drift apart. The latency offset is added on top."
+    },
+    "active_state_timeout": {
+      "label": "Session end after silence (s)",
+      "description": "Advanced: seconds without audio after which the AirPlay session counts as ended and playback on the player stops."
+    }
+  },
+  "manifest": {
+    "name": "AirPlay 1 Receiver (adjustable latency)",
+    "description": "Receive classic AirPlay (AirPlay 1) audio streams and play them on Music Assistant players, with an adjustable latency."
+  }
+}

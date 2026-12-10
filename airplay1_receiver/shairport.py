@@ -1,0 +1,307 @@
+"""
+Pure helpers around shairport-sync: latency settings, config rendering, ports, version checks.
+
+This module deliberately imports nothing from Music Assistant, so it can be unit tested
+on its own (see ``tests/test_shairport.py``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+# ---------------------------------------------------------------------------
+# config entry keys of the latency settings (labels live in strings.json)
+# ---------------------------------------------------------------------------
+CONF_LATENCY_OFFSET = "latency_offset_ms"
+CONF_FIXED_LATENCY = "fixed_latency_ms"
+CONF_PLAYER_LATENCY_OFFSETS = "player_latency_offsets"
+CONF_ACTIVE_STATE_TIMEOUT = "active_state_timeout"
+
+# classic AirPlay always streams 44.1 kHz
+AIRPLAY_SAMPLE_RATE = 44100
+
+# The offset is added to the latency the sender asks for (classic AirPlay senders ask
+# for about 2 s and delay their own video by the same amount). A negative offset makes
+# shairport-sync hand the audio to Music Assistant earlier, to make up for the delay
+# Music Assistant and the players add; it can never exceed the sender's latency.
+LATENCY_OFFSET_MIN_MS = -1900
+LATENCY_OFFSET_MAX_MS = 2000
+DEFAULT_LATENCY_OFFSET_MS = 0
+
+# `latencies.default` (frames) overrides the latency the sender asks for. shairport-sync
+# accepts 4410 .. BUFFER_FRAMES * 352 - 22050 frames (BUFFER_FRAMES = 1024), i.e.
+# 100 ms .. ~7673 ms. 0 means: use the latency the sender asks for (recommended).
+FIXED_LATENCY_MIN_MS = 100
+FIXED_LATENCY_MAX_MS = 7600
+FIXED_LATENCY_MIN_FRAMES = 4410
+FIXED_LATENCY_MAX_FRAMES = 1024 * 352 - 22050
+
+# the total latency (fixed latency + offset) shairport-sync needs at least
+MIN_EFFECTIVE_LATENCY_MS = 100
+
+ACTIVE_STATE_TIMEOUT_MIN_S = 1
+ACTIVE_STATE_TIMEOUT_MAX_S = 60
+DEFAULT_ACTIVE_STATE_TIMEOUT_S = 10
+
+# the first release that hands its mDNS service over through the metadata pipe
+MIN_SHAIRPORT_SYNC_VERSION = (5, 6, 3)
+
+_PLAYER_OFFSET_LINE = re.compile(r"^\s*(?P<player>.+?)\s*[=:]\s*(?P<offset>[+-]?\d+)\s*(?:ms)?\s*$")
+
+
+def _clamp(value: int, minimum: int, maximum: int) -> int:
+    return max(minimum, min(maximum, value))
+
+
+def _to_int(value: Any, default: int) -> int:
+    """Return a config value as int, or the default when it is unset or not a number."""
+    if value is None or value == "":
+        return default
+    try:
+        return round(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def ms_to_frames(milliseconds: float) -> int:
+    """Return the number of 44.1 kHz frames in a duration in milliseconds."""
+    return round(milliseconds * AIRPLAY_SAMPLE_RATE / 1000)
+
+
+def parse_player_latency_offsets(raw: Any) -> dict[str, int]:
+    """
+    Parse the per-player latency offsets of the GUI text field.
+
+    ``<player id or name> = <offset in ms>`` entries, separated by ``;`` or new lines
+    (``:`` works instead of ``=``, a trailing ``ms`` is allowed), e.g.
+    ``Küche = -800; Wohnzimmer = -1200``. Empty entries and entries starting with ``#``
+    are ignored, as are entries that do not parse.
+
+    :param raw: The stored value: a string, or a list of strings.
+    """
+    if raw is None:
+        return {}
+    chunks: Iterable[str] = [raw] if isinstance(raw, str) else (str(r) for r in raw)
+    lines = [part for chunk in chunks for line in chunk.splitlines() for part in line.split(";")]
+    offsets: dict[str, int] = {}
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if match := _PLAYER_OFFSET_LINE.match(stripped):
+            offsets[match.group("player").casefold()] = int(match.group("offset"))
+    return offsets
+
+
+@dataclass(frozen=True)
+class LatencySettings:
+    """The latency settings of one receiver, validated and clamped."""
+
+    # added to the latency of the sender (or the fixed latency), in milliseconds
+    offset_ms: int = DEFAULT_LATENCY_OFFSET_MS
+    # overrides the latency of the sender, in milliseconds; 0 keeps the sender's latency
+    fixed_ms: int = 0
+    # why a value given was changed, for the log
+    warnings: tuple[str, ...] = field(default=(), compare=False)
+
+    @classmethod
+    def from_values(
+        cls,
+        offset_ms: Any = None,
+        fixed_ms: Any = None,
+        player_offset_ms: int | None = None,
+    ) -> LatencySettings:
+        """
+        Build validated latency settings from (untrusted) config values.
+
+        :param offset_ms: The global latency offset in ms.
+        :param fixed_ms: The fixed AirPlay latency in ms (0 or empty: sender's latency).
+        :param player_offset_ms: A per-player offset in ms that replaces the global one.
+        """
+        warnings: list[str] = []
+        offset = _to_int(offset_ms, DEFAULT_LATENCY_OFFSET_MS)
+        if player_offset_ms is not None:
+            offset = player_offset_ms
+        clamped = _clamp(offset, LATENCY_OFFSET_MIN_MS, LATENCY_OFFSET_MAX_MS)
+        if clamped != offset:
+            warnings.append(
+                f"latency offset {offset} ms is out of range "
+                f"({LATENCY_OFFSET_MIN_MS}..{LATENCY_OFFSET_MAX_MS} ms), using {clamped} ms"
+            )
+        offset = clamped
+
+        fixed = _to_int(fixed_ms, 0)
+        if fixed < 0:
+            warnings.append(f"fixed latency {fixed} ms is negative, using the sender's latency")
+            fixed = 0
+        elif fixed:
+            clamped = _clamp(fixed, FIXED_LATENCY_MIN_MS, FIXED_LATENCY_MAX_MS)
+            if clamped != fixed:
+                warnings.append(
+                    f"fixed latency {fixed} ms is out of range "
+                    f"({FIXED_LATENCY_MIN_MS}..{FIXED_LATENCY_MAX_MS} ms), using {clamped} ms"
+                )
+            fixed = clamped
+            # the offset can not take the total latency below what shairport-sync needs
+            if fixed + offset < MIN_EFFECTIVE_LATENCY_MS:
+                new_offset = MIN_EFFECTIVE_LATENCY_MS - fixed
+                warnings.append(
+                    f"fixed latency {fixed} ms with offset {offset} ms leaves less than "
+                    f"{MIN_EFFECTIVE_LATENCY_MS} ms, using offset {new_offset} ms"
+                )
+                offset = new_offset
+        return cls(offset_ms=offset, fixed_ms=fixed, warnings=tuple(warnings))
+
+    @property
+    def offset_seconds(self) -> float:
+        """Return the offset as shairport-sync's audio_backend_latency_offset_in_seconds."""
+        return self.offset_ms / 1000
+
+    @property
+    def fixed_frames(self) -> int | None:
+        """Return the fixed latency in frames for latencies.default, None for the sender's."""
+        if not self.fixed_ms:
+            return None
+        return _clamp(
+            ms_to_frames(self.fixed_ms), FIXED_LATENCY_MIN_FRAMES, FIXED_LATENCY_MAX_FRAMES
+        )
+
+    def describe(self) -> str:
+        """Return a short human readable description, for the log."""
+        base = f"fixed {self.fixed_ms} ms" if self.fixed_ms else "sender latency"
+        return f"{base}, offset {self.offset_ms:+d} ms"
+
+
+def escape_libconfig_string(value: str) -> str:
+    """Escape a value for use inside a quoted libconfig string."""
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", " ")
+
+
+def airplay_volume_from_percent(volume: float | None) -> float:
+    """Map a player volume (0-100) to an AirPlay volume (-30.0 .. 0.0 dB)."""
+    if volume is None:
+        volume = 100
+    volume = max(0.0, min(100.0, float(volume)))
+    return (volume / 100.0) * 30.0 - 30.0
+
+
+def render_shairport_config(
+    template: str,
+    *,
+    name: str,
+    port: int,
+    metadata_pipe: str,
+    audio_pipe: str,
+    default_volume: float,
+    latency: LatencySettings,
+    active_state_timeout: Any = DEFAULT_ACTIVE_STATE_TIMEOUT_S,
+) -> str:
+    """
+    Fill the shairport-sync configuration template of one receiver.
+
+    :param template: The contents of bin/shairport-sync.conf.
+    :param name: The name to advertise in the AirPlay device list.
+    :param port: The RTSP port of this receiver.
+    :param metadata_pipe: Path of the metadata FIFO.
+    :param audio_pipe: Path of the audio FIFO.
+    :param default_volume: The initial AirPlay volume in dB (-30.0 .. 0.0).
+    :param latency: The validated latency settings.
+    :param active_state_timeout: Seconds of silence before playback counts as ended.
+    """
+    timeout = _clamp(
+        _to_int(active_state_timeout, DEFAULT_ACTIVE_STATE_TIMEOUT_S),
+        ACTIVE_STATE_TIMEOUT_MIN_S,
+        ACTIVE_STATE_TIMEOUT_MAX_S,
+    )
+    if (frames := latency.fixed_frames) is not None:
+        latencies_block = (
+            "// Fixed AirPlay latency, set in Music Assistant (overrides the sender's latency)\n"
+            f"latencies =\n{{\n\tdefault = {frames};\n}};\n"
+        )
+    else:
+        latencies_block = "// No fixed latency: the latency the sender asks for is used\n"
+    replacements = {
+        "{AIRPLAY_NAME}": escape_libconfig_string(name),
+        "{PORT}": str(int(port)),
+        "{METADATA_PIPE}": escape_libconfig_string(metadata_pipe),
+        "{AUDIO_PIPE}": escape_libconfig_string(audio_pipe),
+        "{DEFAULT_VOLUME}": f"{default_volume:.1f}",
+        "{LATENCY_OFFSET}": f"{latency.offset_seconds:.3f}",
+        "{ACTIVE_STATE_TIMEOUT}": f"{float(timeout):.1f}",
+        "{LATENCIES_BLOCK}": latencies_block,
+    }
+    content = template
+    for placeholder, value in replacements.items():
+        content = content.replace(placeholder, value)
+    return content
+
+
+def airplay_receiver_ports(instance_id: str, player_ids: Iterable[str]) -> dict[str, int]:
+    """
+    Return the AirPlay port used for each connected player of a receiver instance.
+
+    Same derivation as Music Assistant's own AirPlay Receiver: deterministic from the
+    instance id and player id (stable across restarts), colliding derivations probe
+    upwards, staying within 7000-7999.
+
+    :param instance_id: The provider instance id.
+    :param player_ids: The connected player ids to derive ports for.
+    """
+    unique_player_ids = sorted(set(player_ids))
+    if len(unique_player_ids) > 1000:
+        raise ValueError("More connected players than available AirPlay ports")
+    ports: dict[str, int] = {}
+    claimed: set[int] = set()
+    for player_id in unique_player_ids:
+        digest = hashlib.md5(
+            f"{instance_id}_{player_id}".encode(), usedforsecurity=False
+        ).hexdigest()
+        port = 7000 + int(digest, 16) % 1000
+        while port in claimed:
+            port = 7000 + (port - 7000 + 1) % 1000
+        claimed.add(port)
+        ports[player_id] = port
+    return ports
+
+
+def is_supported_version(version: str) -> bool:
+    """
+    Return whether a shairport-sync build can run the receivers.
+
+    It must be a classic AirPlay (AirPlay 1) build, 5.6.3 or newer, with the pipe
+    backend and metadata support.
+
+    :param version: The version string the binary prints, e.g.
+        "5.6.3-FFmpeg-OpenSSL-stdout-pipe-metadata-sysconfdir:/etc".
+    """
+    if not (match := re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", version)):
+        return False
+    release = tuple(int(part or 0) for part in match.groups())
+    capabilities = set(version.split("-"))
+    return (
+        release >= MIN_SHAIRPORT_SYNC_VERSION
+        and {"pipe", "metadata"} <= capabilities
+        and "AirPlay2" not in capabilities
+    )
+
+
+def player_offset_for(
+    offsets: Mapping[str, int], player_id: str, player_name: str | None
+) -> int | None:
+    """
+    Return the per-player latency offset for a player, matched by id or by name.
+
+    :param offsets: The parsed per-player offsets (keys case folded).
+    :param player_id: The player's id.
+    :param player_name: The player's display name.
+    """
+    for key in (player_id, player_name):
+        if key and (value := offsets.get(key.casefold())) is not None:
+            return value
+    return None

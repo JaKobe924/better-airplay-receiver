@@ -1,0 +1,32 @@
+{
+  "config_entries": {
+    "connected_players": {
+      "label": "Verbundene Wiedergabegeräte",
+      "description": "Die Music-Assistant-Player, die per AirPlay 1 erreichbar sein sollen. Jeder ausgewählte Player erscheint als eigener AirPlay-Empfänger; dorthin gestreamte Musik spielt auf diesem Player. Leer lassen, um den Empfänger nicht zu nutzen."
+    },
+    "publish_name_template": {
+      "label": "Angegebener Gerätename",
+      "description": "Wie jeder Empfänger in der AirPlay-Geräteliste heißt, abgeleitet vom Namen des verbundenen Players."
+    },
+    "latency_offset_ms": {
+      "label": "Latenz-Offset (ms)",
+      "description": "Wird zur Latenz addiert, die der AirPlay-Sender vorgibt (bei klassischem AirPlay etwa 2000 ms). Negative Werte geben das Audio früher an Music Assistant weiter und gleichen so die Verzögerung von Music Assistant und den Lautsprechern aus, z. B. damit der Ton synchron zum Video auf dem sendenden Gerät bleibt. Positive Werte verzögern den Ton. Bereich -1900 bis 2000 ms. Beim Speichern werden die Empfänger neu gestartet."
+    },
+    "player_latency_offsets": {
+      "label": "Latenz-Offset pro Player",
+      "description": "Optional: ein eigener Latenz-Offset für einzelne Player, der den globalen Offset ersetzt, im Format 'Playername oder ID = Offset in ms', getrennt durch ';'. Beispiel: 'Küche = -800; Wohnzimmer = -1200'."
+    },
+    "fixed_latency_ms": {
+      "label": "Feste AirPlay-Latenz (ms)",
+      "description": "Erweitert: ersetzt die vom AirPlay-Sender vorgegebene Latenz (100 bis 7600 ms). 0 verwendet die Latenz des Senders und wird empfohlen: Sender verzögern ihr eigenes Video um genau diese Latenz, eine feste Latenz kann Bild und Ton auseinanderlaufen lassen. Der Latenz-Offset wird zusätzlich addiert."
+    },
+    "active_state_timeout": {
+      "label": "Sitzungsende nach Stille (s)",
+      "description": "Erweitert: Sekunden ohne Audio, nach denen die AirPlay-Sitzung als beendet gilt und die Wiedergabe auf dem Player stoppt."
+    }
+  },
+  "manifest": {
+    "name": "AirPlay 1 Empfänger (einstellbare Latenz)",
+    "description": "Empfängt klassische AirPlay-Streams (AirPlay 1) und spielt sie auf Music-Assistant-Playern ab, mit einstellbarer Latenz."
+  }
+}

@@ -1,0 +1,38 @@
+diff --git a/music_assistant/providers/airplay/provider.py b/music_assistant/providers/airplay/provider.py
+index dff2941..5e4c5a8 100644
+--- a/music_assistant/providers/airplay/provider.py
++++ b/music_assistant/providers/airplay/provider.py
+@@ -116,6 +116,10 @@ DACP_RECLAIM_DELAY: Final[float] = 1.0
+ # pyatv protocol traffic itself.
+ ENV_PYATV_DEBUG: Final[str] = "MASS_PYATV_DEBUG"
+ 
++# plugins that advertise shairport-sync receivers of this server: the built-in AirPlay
++# Receiver and the community AirPlay 1 Receiver (same port derivation)
++RECEIVER_DOMAINS = ("airplay_receiver", "airplay1_receiver")
++
+ 
+ class AirPlayProvider(PlayerProvider):
+     """Player provider for AirPlay based players."""
+@@ -1088,7 +1092,7 @@ class AirPlayProvider(PlayerProvider):
+         receiver_names: set[str] = set()
+         receiver_ports: set[int] = set()
+         for instance_id, raw_conf in self.mass.config.get(CONF_PROVIDERS, {}).items():
+-            if not isinstance(raw_conf, dict) or raw_conf.get("domain") != "airplay_receiver":
++            if not isinstance(raw_conf, dict) or raw_conf.get("domain") not in RECEIVER_DOMAINS:
+                 continue
+             if not raw_conf.get("enabled", True):
+                 continue
+@@ -1110,9 +1114,10 @@ class AirPlayProvider(PlayerProvider):
+                 if player_name:
+                     receiver_names.add(resolve_publish_name(template, player_name))
+         # running instances are authoritative for the actual daemon ports
+-        for prov in self.mass.get_provider_instances("airplay_receiver"):
+-            if ports := getattr(prov, "airplay_ports", None):
+-                receiver_ports.update(ports)
++        for domain in RECEIVER_DOMAINS:
++            for prov in self.mass.get_provider_instances(domain):
++                if ports := getattr(prov, "airplay_ports", None):
++                    receiver_ports.update(ports)
+         if not receiver_names and not receiver_ports:
+             return False
+ 

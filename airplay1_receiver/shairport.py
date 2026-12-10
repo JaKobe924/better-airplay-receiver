@@ -42,7 +42,10 @@ AIRPLAY2_BUNDLE_URL = (
     "https://github.com/JaKobe924/ma-airplay1-receiver/releases/download/"
     "{release}/ma-airplay2-{arch}.tar.gz"
 )
-AIRPLAY2_BUNDLE_SHA256: dict[str, str] = {}
+AIRPLAY2_BUNDLE_SHA256: dict[str, str] = {
+    "x86_64": "7dc461e5e38b966daf592314142d736b16d3b94fed8d395b1728290e62e842ca",
+    "aarch64": "1bac74b6ded9f08f82a0348445c08dcd2f8da797e011e2c74053d0d09b5fa57e",
+}
 # platform.machine() spellings of the architectures the bundle is built for
 AIRPLAY2_BUNDLE_ARCHES = {
     "x86_64": "x86_64",

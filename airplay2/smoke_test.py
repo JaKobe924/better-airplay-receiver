@@ -109,7 +109,14 @@ time.sleep(2)
 alive = shairport.poll() is None
 shairport.terminate()
 nqptp.terminate()
-output = shairport.communicate(timeout=10)[0]
+try:
+    output = shairport.communicate(timeout=10)[0]
+    stopped = True
+except subprocess.TimeoutExpired:
+    # a receiver that does not stop on SIGTERM hangs MA's restarts: show where it stuck
+    shairport.kill()
+    output = shairport.communicate()[0]
+    stopped = False
 print("---- shairport-sync output ----")
 print(output[-6000:])
 print("---- services handed over ----")
@@ -118,6 +125,8 @@ for service_type, payload in services.items():
     print(payload)
 if not alive:
     fail("shairport-sync exited")
+if not stopped:
+    fail("shairport-sync did not stop on SIGTERM")
 if "remote pipe: listening" not in output:
     fail("the remote pipe was not opened")
 if 'unknown command "nonsense"' not in output:

@@ -34,10 +34,10 @@ index ec87126..ca2d3a3 100644
  if test "x$REQUESTED_EXTENDED_METADATA_AND_REMOTE_CONTROL_SUPPORT" = "x1" || test "x$with_metadata" = "xyes" || test "x$with_metadata_pipe" = "xyes" || test "x$with_metadata_multicast" = "xyes" ; then
 diff --git a/remote/remote_pipe.c b/remote/remote_pipe.c
 new file mode 100644
-index 0000000..5ad713f
+index 0000000..8910a96
 --- /dev/null
 +++ b/remote/remote_pipe.c
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,156 @@
 +/*
 + * Remote control pipe. This file is part of Shairport Sync.
 + *
@@ -83,7 +83,6 @@ index 0000000..5ad713f
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <pthread.h>
-+#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
 +#include <sys/stat.h>
@@ -145,18 +144,36 @@ index 0000000..5ad713f
 +    warn("remote pipe: can not open \"%s\": %s.", remote_pipe_name, strerror(errno));
 +    pthread_exit(NULL);
 +  }
-+  FILE *stream = fdopen(fd, "r");
-+  if (stream == NULL) {
-+    close(fd);
-+    warn("remote pipe: can not read \"%s\".", remote_pipe_name);
-+    pthread_exit(NULL);
-+  }
 +  debug(1, "remote pipe: listening on \"%s\".", remote_pipe_name);
++  // plain read(), no stdio: a thread blocked in fgets() holds its stream's lock, which
++  // exit() waits for when it flushes all streams
 +  char line[256];
-+  while (fgets(line, sizeof(line), stream) != NULL) {
-+    remote_pipe_handle_line(line);
++  size_t used = 0;
++  int discarding = 0; // the rest of an over-long line
++  while (1) {
++    char c;
++    ssize_t got = read(fd, &c, 1);
++    if (got < 0) {
++      if (errno == EINTR)
++        continue;
++      warn("remote pipe: can not read \"%s\": %s.", remote_pipe_name, strerror(errno));
++      break;
++    }
++    if (got == 0)
++      break;
++    if (c == '\n') {
++      line[used] = '\0';
++      if (discarding == 0)
++        remote_pipe_handle_line(line);
++      used = 0;
++      discarding = 0;
++    } else if (used < sizeof(line) - 1) {
++      line[used++] = c;
++    } else {
++      discarding = 1;
++    }
 +  }
-+  fclose(stream);
++  close(fd);
 +  pthread_exit(NULL);
 +}
 +

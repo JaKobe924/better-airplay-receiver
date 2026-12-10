@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .provider import AirPlay1ReceiverProvider
-from .shairport import airplay_receiver_ports
+from .shairport import PLUGIN_VERSION, airplay_receiver_ports
 
 if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
@@ -21,8 +21,11 @@ if TYPE_CHECKING:
     from music_assistant_models.config_entries import ProviderConfig
     from music_assistant_models.provider import ProviderManifest
 
+__version__ = PLUGIN_VERSION
+
 __all__ = [
     "AirPlay1ReceiverProvider",
+    "__version__",
     "airplay_receiver_ports",
     "setup",
 ]

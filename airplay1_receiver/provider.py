@@ -86,6 +86,7 @@ from .shairport import (
     FIXED_LATENCY_MAX_MS,
     LATENCY_OFFSET_MAX_MS,
     LATENCY_OFFSET_MIN_MS,
+    PLUGIN_VERSION,
     LatencySettings,
     airplay_receiver_ports,
     airplay_volume_from_percent,
@@ -253,6 +254,9 @@ class AirPlay1ReceiverProvider(PluginProvider):
     async def handle_async_init(self) -> None:
         """Handle async initialization of the provider."""
         self._shairport_bin = await get_shairport_sync_binary()
+        self.logger.info(
+            "AirPlay 1 Receiver %s loaded (shairport-sync: %s)", PLUGIN_VERSION, self._shairport_bin
+        )
 
     async def loaded_in_mass(self) -> None:
         """Start the receiver daemons and follow the connected players' lifecycle."""

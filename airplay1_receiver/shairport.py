@@ -15,6 +15,9 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+# the plugin version, shown in the log when it loads; keep in step with pyproject.toml
+PLUGIN_VERSION = "0.3.0"
+
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
 # ---------------------------------------------------------------------------

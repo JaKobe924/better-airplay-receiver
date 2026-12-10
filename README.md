@@ -138,7 +138,32 @@ Music Assistant lädt Provider aus beliebigen Ordnern, wenn der Server im Dev-Mo
 PYTHONDEVMODE=1 python -m music_assistant --dev-providers-dir /pfad/zu/diesem/repo
 ```
 
-### C) In eine bestehende Installation kopieren
+### C) Home Assistant (Add-on „Music Assistant (BETA)“)
+
+Bis das Plugin im Community-Katalog liegt, kommt es per Skript in den Container des Add-ons:
+
+1. Das Add-on **„Advanced SSH & Web Terminal“** installieren und dort den **Schutzmodus
+   ausschalten**, damit `docker` verfügbar ist. Danach kann das Terminal alle Container
+   steuern, also den Schutzmodus nach dem Update wieder einschalten.
+2. Im Terminal dieses Add-ons installieren oder aktualisieren:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JaKobe924/ma-airplay1-receiver/main/scripts/ha-install.sh | bash
+```
+
+Das Skript lädt die neueste Version, **löscht die alte Kopie** im Container, kopiert die
+neue hinein und startet den Container mit `docker restart` neu. Beim Laden steht im Log von
+Music Assistant `AirPlay 1 Receiver <Version> loaded`. Daran sieht man, welche Version läuft.
+
+Wenn Home Assistant das Add-on neu startet oder aktualisiert, legt es den Container neu an,
+und das Plugin ist weg. Dann das Skript erneut ausführen. Die Einstellungen des Plugins
+bleiben erhalten.
+
+> Ein einfaches `docker cp` über eine bestehende Kopie funktioniert **nicht**: Docker legt
+> den Ordner dann *in* den alten (`airplay1_receiver/airplay1_receiver`), und die alte
+> Version läuft weiter.
+
+### D) In eine bestehende Installation kopieren
 
 ```bash
 scripts/install.sh --python /pfad/zur/venv/bin/python

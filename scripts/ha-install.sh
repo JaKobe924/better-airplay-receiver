@@ -13,7 +13,7 @@ set -euo pipefail
 
 REPO="${REPO:-JaKobe924/better-airplay-receiver}"
 BRANCH="${BRANCH:-main}"
-DOMAIN="airplay1_receiver"
+DOMAIN="better_airplay_receiver"
 
 MA="${MA_CONTAINER:-$(docker ps --format '{{.Names}}' | grep -m1 music_assistant || true)}"
 if [[ -z "$MA" ]]; then
@@ -31,6 +31,15 @@ VERSION="$(sed -n 's/^PLUGIN_VERSION = "\(.*\)"/\1/p' "$SRC/shairport.py")"
 
 PROVIDERS="$(docker exec "$MA" python3 -c 'import os, music_assistant.providers as p; print(os.path.dirname(p.__file__))')"
 TARGET="${PROVIDERS}/${DOMAIN}"
+
+# the plugin was called airplay1_receiver before 0.7.0: remove that copy and its
+# downloaded AirPlay 2 bundle, so the two do not run side by side
+OLD_DOMAIN="airplay1_receiver"
+if docker exec "$MA" test -d "${PROVIDERS}/${OLD_DOMAIN}"; then
+  echo "Removing the old plugin ${OLD_DOMAIN} (delete its instance under Settings -> Plugins)"
+  docker exec "$MA" rm -rf "${PROVIDERS}/${OLD_DOMAIN}"
+fi
+docker exec "$MA" rm -rf "/data/${OLD_DOMAIN}"
 
 # docker cp copies a folder INTO an existing one: remove the old copy first
 docker exec "$MA" rm -rf "$TARGET"

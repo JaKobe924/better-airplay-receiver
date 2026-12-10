@@ -230,7 +230,7 @@ class _ReceiverDaemon:
         return f"cover_art_{self.safe_player_id}_{img_hash}"
 
 
-class AirPlay1ReceiverProvider(PluginProvider):
+class BetterAirPlayReceiverProvider(PluginProvider):
     """AirPlay 1 receiver plugin with adjustable latency."""
 
     reload_on_streams_network_change = True
@@ -881,11 +881,11 @@ class AirPlay1ReceiverProvider(PluginProvider):
             airplay_name=airplay_name,
             port=self._ports[player_id],
             latency=latency,
-            audio_pipe=AsyncNamedPipeWriter(f"{runtime_path}/ma_airplay1_audio_{receiver_key}"),
+            audio_pipe=AsyncNamedPipeWriter(f"{runtime_path}/ma_better_airplay_audio_{receiver_key}"),
             metadata_pipe=AsyncNamedPipeWriter(
-                f"{runtime_path}/ma_airplay1_metadata_{receiver_key}"
+                f"{runtime_path}/ma_better_airplay_metadata_{receiver_key}"
             ),
-            config_file=f"{runtime_path}/ma_airplay1_shairport_sync_{receiver_key}.conf",
+            config_file=f"{runtime_path}/ma_better_airplay_shairport_sync_{receiver_key}.conf",
             audio_source=audio_source,
             # no title until a track plays, so the source shows by its own name
             stream_metadata=StreamMetadata(title=""),
@@ -893,7 +893,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
         daemon.remote = DacpRemote(self.mass, self.logger)
         if self._airplay2:
             daemon.remote_pipe = AsyncNamedPipeWriter(
-                f"{runtime_path}/ma_airplay1_remote_{receiver_key}"
+                f"{runtime_path}/ma_better_airplay_remote_{receiver_key}"
             )
         self._daemons[player_id] = daemon
         self._setup_shairport_daemon(daemon)
@@ -1193,7 +1193,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
                     addresses=[await get_ip_pton(address) for address in ips],
                     # a host name of our own: other mDNS responders on this host also
                     # answer for its host name, with addresses senders may not reach
-                    server=f"ma-airplay1-receiver-{self.mass.server_id[:8]}.local.",
+                    server=f"better-airplay-receiver-{self.mass.server_id[:8]}.local.",
                 )
                 if service_type not in daemon.mdns_infos:
                     # no probing: the name derives from this host's MAC address, and a

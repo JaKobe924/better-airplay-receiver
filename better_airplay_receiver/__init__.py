@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .provider import AirPlay1ReceiverProvider
+from .provider import BetterAirPlayReceiverProvider
 from .shairport import PLUGIN_VERSION, airplay_receiver_ports
 
 if TYPE_CHECKING:
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 __version__ = PLUGIN_VERSION
 
 __all__ = [
-    "AirPlay1ReceiverProvider",
+    "BetterAirPlayReceiverProvider",
     "__version__",
     "airplay_receiver_ports",
     "setup",
@@ -35,4 +35,4 @@ async def setup(
     mass: MusicAssistant, manifest: ProviderManifest, config: ProviderConfig
 ) -> ProviderInstanceType:
     """Initialize provider(instance) with given configuration."""
-    return AirPlay1ReceiverProvider(mass, manifest, config)
+    return BetterAirPlayReceiverProvider(mass, manifest, config)

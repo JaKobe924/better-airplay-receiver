@@ -7,8 +7,8 @@ index dff2941..5e4c5a8 100644
  ENV_PYATV_DEBUG: Final[str] = "MASS_PYATV_DEBUG"
  
 +# plugins that advertise shairport-sync receivers of this server: the built-in AirPlay
-+# Receiver and the community AirPlay 1 Receiver (same port derivation)
-+RECEIVER_DOMAINS = ("airplay_receiver", "airplay1_receiver")
++# Receiver and the community Better AirPlay Receiver (same port derivation)
++RECEIVER_DOMAINS = ("airplay_receiver", "better_airplay_receiver")
 +
  
  class AirPlayProvider(PlayerProvider):

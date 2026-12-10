@@ -13,8 +13,11 @@ baut auf dem eingebauten Plugin „AirPlay Receiver“ von Music Assistant auf u
 **einstellbare Latenz direkt in der Music-Assistant-Oberfläche**.
 
 Früher hieß das Projekt „AirPlay 1 Receiver (adjustable latency)“ (Repository
-`ma-airplay1-receiver`). Die interne Domain bleibt `airplay1_receiver`, damit gespeicherte
-Einstellungen (z. B. Latenz-Offsets pro Player) beim Update erhalten bleiben.
+`ma-airplay1-receiver`, Domain `airplay1_receiver`). **Umstieg von dort:** Seit 0.7.0 heißt
+die Domain `better_airplay_receiver`. Music Assistant sieht das als neues Plugin: alte
+Plugin-Instanz unter *Einstellungen → Plugins* löschen, `ha-install.sh` ausführen (entfernt
+den alten Ordner), das Plugin neu hinzufügen und die Einstellungen (z. B. Latenz-Offsets pro
+Player) neu eintragen.
 
 | | eingebauter AirPlay Receiver | dieses Plugin |
 |---|---|---|
@@ -128,7 +131,7 @@ außerdem zur Home-App hinzufügen.
    [Releases dieses Repositorys](https://github.com/JaKobe924/better-airplay-receiver/releases)
    (ca. 50 MB, Prüfsumme fest im Code hinterlegt). Es enthält shairport-sync 5.6.3 als
    AirPlay-2-Build und den Zeitdienst NQPTP 1.2.9. Das Paket liegt im Datenordner von Music
-   Assistant (`/data/airplay1_receiver/…`) und übersteht so Neustarts und Add-on-Updates. Gebaut
+   Assistant (`/data/better_airplay_receiver/…`) und übersteht so Neustarts und Add-on-Updates. Gebaut
    wird es von [`.github/workflows/airplay2-bundle.yml`](.github/workflows/airplay2-bundle.yml)
    aus [`airplay2/Dockerfile`](airplay2/Dockerfile) und dort im echten MA-Image getestet.
 2. Das Plugin startet **einen** NQPTP-Prozess für alle Empfänger und pro Player einen
@@ -165,14 +168,14 @@ außerdem zur Home-App hinzufügen.
 - shairport-sync **5.6.3 oder neuer**, als **klassischer AirPlay-Build** (nicht AirPlay 2) mit
   Pipe-Backend und Metadaten. Das Docker-Image und das Home-Assistant-Add-on von Music Assistant
   bringen diesen Build schon mit, weil das eingebaute Plugin ihn ebenfalls braucht. Für andere
-  Systeme siehe [airplay1_receiver/bin/README.md](airplay1_receiver/bin/README.md). Mit der
-  Umgebungsvariable `MA_AIRPLAY1_SHAIRPORT_SYNC=/pfad/zu/shairport-sync` lässt sich ein
+  Systeme siehe [better_airplay_receiver/bin/README.md](better_airplay_receiver/bin/README.md). Mit der
+  Umgebungsvariable `MA_BETTER_AIRPLAY_SHAIRPORT_SYNC=/pfad/zu/shairport-sync` lässt sich ein
   bestimmter Build vorgeben.
 
 ## Installation
 
 Das Repository folgt dem Layout, das der **Community-Katalog** von Music Assistant erwartet:
-ein Ordner auf oberster Ebene, der wie die Domain heißt (`airplay1_receiver/`) und eine
+ein Ordner auf oberster Ebene, der wie die Domain heißt (`better_airplay_receiver/`) und eine
 `manifest.json`, eine `strings.json` und `translations/` enthält.
 
 ### A) Über den Community-Katalog (Ziel)
@@ -211,7 +214,7 @@ und das Plugin ist weg. Dann das Skript erneut ausführen. Die Einstellungen des
 bleiben erhalten.
 
 > Ein einfaches `docker cp` über eine bestehende Kopie funktioniert **nicht**: Docker legt
-> den Ordner dann *in* den alten (`airplay1_receiver/airplay1_receiver`), und die alte
+> den Ordner dann *in* den alten (`better_airplay_receiver/better_airplay_receiver`), und die alte
 > Version läuft weiter.
 
 ### D) In eine bestehende Installation kopieren
@@ -240,7 +243,7 @@ services:
     network_mode: host
     volumes:
       - ./data:/data
-      - ./better-airplay-receiver/airplay1_receiver:<PROVIDER_ORDNER>/airplay1_receiver:ro
+      - ./better-airplay-receiver/better_airplay_receiver:<PROVIDER_ORDNER>/better_airplay_receiver:ro
 ```
 
 Danach in Music Assistant: *Einstellungen → Plugins → hinzufügen → Better AirPlay Receiver for MA (AirPlay 2)* auswählen, Player wählen und die Latenz einstellen.
@@ -253,8 +256,8 @@ Anpassung erscheinen die Empfänger dieses Plugins deshalb zusätzlich als AirPl
 Wer so einen Lautsprecher auswählt, streamt Music Assistant an sich selbst.
 
 - **Workaround:** diese Lautsprecher in Music Assistant deaktivieren (*Einstellungen → Player*).
-- **Saubere Lösung:** [patches/airplay-ignore-airplay1-receiver.patch](patches/airplay-ignore-airplay1-receiver.patch)
-  bringt dem AirPlay-Provider die Domain `airplay1_receiver` bei. Diese drei Zeilen sollten
+- **Saubere Lösung:** [patches/airplay-ignore-better-airplay-receiver.patch](patches/airplay-ignore-better-airplay-receiver.patch)
+  bringt dem AirPlay-Provider die Domain `better_airplay_receiver` bei. Diese drei Zeilen sollten
   als Pull Request an `music-assistant/server` gehen. Die Ports werden genauso berechnet wie
   beim eingebauten Plugin, damit die Erkennung über den Port sofort funktioniert.
 
@@ -264,9 +267,9 @@ aktivieren. Sonst erscheinen zwei Empfänger mit ähnlichem Namen.
 ## Aufbau
 
 ```
-airplay1_receiver/            ← der Provider (Ordnername = Domain)
-├── manifest.json             Typ "plugin", Domain airplay1_receiver, provides audio_source
-├── __init__.py               setup() → AirPlay1ReceiverProvider
+better_airplay_receiver/            ← der Provider (Ordnername = Domain)
+├── manifest.json             Typ "plugin", Domain better_airplay_receiver, provides audio_source
+├── __init__.py               setup() → BetterAirPlayReceiverProvider
 ├── provider.py               Provider: shairport-sync-Prozesse, Player-Lebenszyklus, mDNS,
 │                             AudioSource, Metadaten, Latenz-Einstellungen
 ├── shairport.py              reine Logik ohne MA-Abhängigkeit: Latenz-Validierung,

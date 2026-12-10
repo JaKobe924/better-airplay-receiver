@@ -3,7 +3,7 @@
 In AirPlay 1 mode, the Better AirPlay Receiver runs a classic AirPlay build (not AirPlay 2) of
 [shairport-sync](https://github.com/mikebrady/shairport-sync) 5.6.3 or newer, built with the
 pipe backend and metadata support. It finds it on the system `PATH`, or at the path in the
-environment variable `MA_AIRPLAY1_SHAIRPORT_SYNC`.
+environment variable `MA_BETTER_AIRPLAY_SHAIRPORT_SYNC`.
 
 `shairport-sync.conf` in this directory is the configuration template of each receiver. The
 latency settings of the plugin are written into it as

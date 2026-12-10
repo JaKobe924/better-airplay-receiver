@@ -8,7 +8,7 @@ on:
     branches: [main, "airplay2*"]
     paths:
       - "airplay2/**"
-      - "airplay1_receiver/**"
+      - "better_airplay_receiver/**"
       - "tests/**"
       - ".github/workflows/airplay2-bundle.yml"
     tags: ["airplay2-v*"]
@@ -52,7 +52,7 @@ jobs:
           docker run --rm --entrypoint python3 \
             -v "$PWD:/w:ro" -v "$PWD/out:/bundle:ro" \
             "$MA_IMAGE" /w/airplay2/smoke_test.py /bundle/ma-airplay2 \
-            /w/airplay1_receiver/bin/shairport-sync.conf
+            /w/better_airplay_receiver/bin/shairport-sync.conf
 
       - name: Plugin in AirPlay 2 mode on a real Music Assistant server
         run: |

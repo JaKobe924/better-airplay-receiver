@@ -17,7 +17,7 @@ import pytest
 if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
 
-DOMAIN = "airplay1_receiver"
+DOMAIN = "better_airplay_receiver"
 
 
 async def test_manifest_is_registered(mass: MusicAssistant) -> None:
@@ -28,7 +28,7 @@ async def test_manifest_is_registered(mass: MusicAssistant) -> None:
 
 async def test_latency_config_entries() -> None:
     """The latency settings are offered in the settings of the plugin."""
-    from music_assistant.providers.airplay1_receiver.provider import (  # noqa: PLC0415
+    from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
         latency_config_entries,
     )
 
@@ -90,7 +90,7 @@ async def test_airplay2_mode_reports_taken_ptp_ports(mass: MusicAssistant) -> No
 
 async def test_airplay_mode_options_store_their_values() -> None:
     """The GUI stores the option values the plugin checks, not their titles."""
-    from music_assistant.providers.airplay1_receiver.provider import (  # noqa: PLC0415
+    from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
         airplay_mode_config_entry,
     )
 
@@ -103,7 +103,7 @@ async def test_airplay2_pause_and_resume_items() -> None:
     """AirPlay 2 clients pause/resume with 'paus'/'pres', handled like 'pfls'/'prsm'."""
     import logging  # noqa: PLC0415
 
-    from music_assistant.providers.airplay1_receiver.metadata import (  # noqa: PLC0415
+    from music_assistant.providers.better_airplay_receiver.metadata import (  # noqa: PLC0415
         MetadataReader,
     )
 
@@ -120,7 +120,7 @@ async def test_stream_type_item() -> None:
     """The stream type tells AirPlay 2 sessions ("Realtime", "Buffered") from classic ones."""
     import logging  # noqa: PLC0415
 
-    from music_assistant.providers.airplay1_receiver.metadata import (  # noqa: PLC0415
+    from music_assistant.providers.better_airplay_receiver.metadata import (  # noqa: PLC0415
         MetadataReader,
     )
 

@@ -2,7 +2,7 @@ Better AirPlay Receiver for MA (AirPlay 2) for Music Assistant
 
 This product includes software from Music Assistant
 (https://github.com/music-assistant/server), licensed under the Apache License 2.0:
-the files airplay1_receiver/provider.py and airplay1_receiver/metadata.py are derived
+the files better_airplay_receiver/provider.py and better_airplay_receiver/metadata.py are derived
 from music_assistant/providers/airplay_receiver (commit d3d40b63fe5a).
 
 It runs ShairPort Sync by Mike Brady (https://github.com/mikebrady/shairport-sync),

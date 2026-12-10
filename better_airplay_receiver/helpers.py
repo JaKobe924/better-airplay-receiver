@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 # lets an admin point the plugin at a shairport-sync build of their own (e.g. a classic
 # AirPlay build next to the AirPlay 2 build of the system)
-SHAIRPORT_SYNC_BINARY_ENV = "MA_AIRPLAY1_SHAIRPORT_SYNC"
+SHAIRPORT_SYNC_BINARY_ENV = "MA_BETTER_AIRPLAY_SHAIRPORT_SYNC"
 # lets an admin point the plugin at an AirPlay 2 bundle folder of their own
 # (with bin/shairport-sync and bin/nqptp), instead of the downloaded one
 AIRPLAY2_BUNDLE_ENV = "MA_AIRPLAY2_BUNDLE"
@@ -52,7 +52,7 @@ async def get_shairport_sync_binary(airplay2: bool = False, binary: str | None =
     Return the path of a usable shairport-sync binary.
 
     For classic AirPlay the binary named in the environment variable
-    MA_AIRPLAY1_SHAIRPORT_SYNC wins, otherwise shairport-sync is looked up on the PATH.
+    MA_BETTER_AIRPLAY_SHAIRPORT_SYNC wins, otherwise shairport-sync is looked up on the PATH.
 
     :param airplay2: An AirPlay 2 build is needed (instead of a classic AirPlay build).
     :param binary: The binary to check (e.g. the one of the AirPlay 2 bundle) instead of
@@ -121,7 +121,7 @@ async def get_airplay2_binaries(mass: MusicAssistant, logger: Logger) -> AirPlay
         )
         raise RuntimeError(msg)
 
-    base = os.path.join(mass.storage_path, "airplay1_receiver")
+    base = os.path.join(mass.storage_path, "better_airplay_receiver")
     target = os.path.join(base, f"{AIRPLAY2_BUNDLE_RELEASE}-{arch}")
     if binaries := _bundle_binaries(os.path.join(target, BUNDLE_FOLDER)):
         return binaries

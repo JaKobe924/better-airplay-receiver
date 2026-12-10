@@ -14,7 +14,7 @@
 # the community catalog / dev mode described in the README.
 set -euo pipefail
 
-DOMAIN="airplay1_receiver"
+DOMAIN="better_airplay_receiver"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="${REPO_DIR}/${DOMAIN}"
 PYTHON="python3"
@@ -74,9 +74,9 @@ else
 fi
 echo "Installed (${MODE}) into ${TARGET}"
 
-if command -v "${MA_AIRPLAY1_SHAIRPORT_SYNC:-shairport-sync}" >/dev/null 2>&1; then
-  echo "shairport-sync: $("${MA_AIRPLAY1_SHAIRPORT_SYNC:-shairport-sync}" --version)"
+if command -v "${MA_BETTER_AIRPLAY_SHAIRPORT_SYNC:-shairport-sync}" >/dev/null 2>&1; then
+  echo "shairport-sync: $("${MA_BETTER_AIRPLAY_SHAIRPORT_SYNC:-shairport-sync}" --version)"
 else
-  echo "WARNING: shairport-sync not found, see airplay1_receiver/bin/README.md" >&2
+  echo "WARNING: shairport-sync not found, see better_airplay_receiver/bin/README.md" >&2
 fi
 echo "Restart Music Assistant, then add the plugin 'Better AirPlay Receiver for MA (AirPlay 2)'."

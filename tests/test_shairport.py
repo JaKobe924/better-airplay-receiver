@@ -14,10 +14,12 @@ import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PROVIDER = ROOT / "airplay1_receiver"
+PROVIDER = ROOT / "better_airplay_receiver"
 
 # load shairport.py on its own: importing the package would need Music Assistant
-_spec = importlib.util.spec_from_file_location("airplay1_shairport", PROVIDER / "shairport.py")
+_spec = importlib.util.spec_from_file_location(
+    "better_airplay_shairport", PROVIDER / "shairport.py"
+)
 assert _spec and _spec.loader
 sps = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = sps

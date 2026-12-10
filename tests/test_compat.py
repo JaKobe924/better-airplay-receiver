@@ -9,8 +9,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-PROVIDER = pathlib.Path(__file__).resolve().parents[1] / "airplay1_receiver"
-_spec = importlib.util.spec_from_file_location("airplay1_compat", PROVIDER / "compat.py")
+PROVIDER = pathlib.Path(__file__).resolve().parents[1] / "better_airplay_receiver"
+_spec = importlib.util.spec_from_file_location("better_airplay_compat", PROVIDER / "compat.py")
 assert _spec and _spec.loader
 compat = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = compat

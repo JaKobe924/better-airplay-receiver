@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
 
 # the plugin version, shown in the log when it loads; keep in step with pyproject.toml
-PLUGIN_VERSION = "0.6.0"
+PLUGIN_VERSION = "0.6.1"
 
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
@@ -39,7 +39,7 @@ DEFAULT_AIRPLAY_MODE = AIRPLAY_MODE_1
 # Music Assistant's data folder. The checksums pin the exact release files.
 AIRPLAY2_BUNDLE_RELEASE = "airplay2-v2"
 AIRPLAY2_BUNDLE_URL = (
-    "https://github.com/JaKobe924/ma-airplay1-receiver/releases/download/"
+    "https://github.com/JaKobe924/better-airplay-receiver/releases/download/"
     "{release}/ma-airplay2-{arch}.tar.gz"
 )
 AIRPLAY2_BUNDLE_SHA256: dict[str, str] = {

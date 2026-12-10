@@ -1,4 +1,4 @@
-"""Helpers of the AirPlay 1 Receiver plugin that need Music Assistant."""
+"""Helpers of the Better AirPlay Receiver plugin that need Music Assistant."""
 
 from __future__ import annotations
 

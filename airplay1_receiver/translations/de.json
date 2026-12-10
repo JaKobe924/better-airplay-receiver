@@ -42,7 +42,7 @@
     }
   },
   "manifest": {
-    "name": "AirPlay 1 Empfänger (einstellbare Latenz)",
+    "name": "Better AirPlay Receiver for MA (AirPlay 2)",
     "description": "Empfängt klassische AirPlay-Streams (AirPlay 1) und spielt sie auf Music-Assistant-Playern ab, mit einstellbarer Latenz."
   }
 }

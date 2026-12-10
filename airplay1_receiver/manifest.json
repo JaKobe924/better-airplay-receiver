@@ -2,7 +2,7 @@
   "type": "plugin",
   "domain": "airplay1_receiver",
   "stage": "beta",
-  "name": "AirPlay 1 Receiver (adjustable latency)",
+  "name": "Better AirPlay Receiver for MA (AirPlay 2)",
   "description": "Receive classic AirPlay (AirPlay 1) audio streams and play them on Music Assistant players, with an adjustable latency.",
   "codeowners": ["@JaKobe924"],
   "provides": ["audio_source"],
@@ -11,8 +11,8 @@
     "[ShairPort Sync by Mike Brady](https://github.com/mikebrady/shairport-sync)",
     "Based on the AirPlay Receiver plugin of [Music Assistant](https://github.com/music-assistant/server) (Apache-2.0)"
   ],
-  "documentation": "https://github.com/JaKobe924/ma-airplay1-receiver#readme",
-  "support_url": "https://github.com/JaKobe924/ma-airplay1-receiver/issues",
+  "documentation": "https://github.com/JaKobe924/better-airplay-receiver#readme",
+  "support_url": "https://github.com/JaKobe924/better-airplay-receiver/issues",
   "multi_instance": false,
   "requirements": []
 }

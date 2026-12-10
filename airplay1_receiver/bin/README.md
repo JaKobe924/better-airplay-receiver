@@ -1,6 +1,6 @@
 # shairport-sync
 
-The AirPlay 1 Receiver runs a classic AirPlay build (not AirPlay 2) of
+In AirPlay 1 mode, the Better AirPlay Receiver runs a classic AirPlay build (not AirPlay 2) of
 [shairport-sync](https://github.com/mikebrady/shairport-sync) 5.6.3 or newer, built with the
 pipe backend and metadata support. It finds it on the system `PATH`, or at the path in the
 environment variable `MA_AIRPLAY1_SHAIRPORT_SYNC`.

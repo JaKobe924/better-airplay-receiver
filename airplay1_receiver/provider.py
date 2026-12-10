@@ -1,5 +1,5 @@
 """
-AirPlay 1 Receiver plugin provider implementation.
+Better AirPlay Receiver plugin provider implementation.
 
 Based on the AirPlay Receiver plugin of Music Assistant (Apache-2.0), extended with
 adjustable latency settings (global and per player) that are passed to shairport-sync.
@@ -326,7 +326,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
         else:
             self._shairport_bin = await get_shairport_sync_binary()
         self.logger.info(
-            "AirPlay Receiver %s loaded in %s mode (shairport-sync: %s)",
+            "Better AirPlay Receiver %s loaded in %s mode (shairport-sync: %s)",
             PLUGIN_VERSION,
             "AirPlay 2" if self._airplay2 else "AirPlay 1",
             self._shairport_bin,

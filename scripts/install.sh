@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the AirPlay 1 Receiver plugin into a Music Assistant server.
+# Install the Better AirPlay Receiver plugin into a Music Assistant server.
 #
 #   scripts/install.sh                       copy into the providers folder of the
 #                                            music_assistant package the "python3" on PATH finds
@@ -79,4 +79,4 @@ if command -v "${MA_AIRPLAY1_SHAIRPORT_SYNC:-shairport-sync}" >/dev/null 2>&1; t
 else
   echo "WARNING: shairport-sync not found, see airplay1_receiver/bin/README.md" >&2
 fi
-echo "Restart Music Assistant, then add the plugin 'AirPlay 1 Receiver (adjustable latency)'."
+echo "Restart Music Assistant, then add the plugin 'Better AirPlay Receiver for MA (AirPlay 2)'."

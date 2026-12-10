@@ -1,5 +1,5 @@
 """
-AirPlay 1 Receiver plugin for Music Assistant, with adjustable latency.
+Better AirPlay Receiver for MA (AirPlay 2): AirPlay 1 and 2 receiver plugin for Music Assistant.
 
 Receives classic AirPlay (AirPlay 1 / RAOP) audio streams with shairport-sync and makes
 them available as an audio source on Music Assistant players. Every connected player is

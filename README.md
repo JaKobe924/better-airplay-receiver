@@ -1,13 +1,20 @@
-# AirPlay 1 Receiver mit einstellbarer Latenz – Plugin für Music Assistant
+# Better AirPlay Receiver for MA (AirPlay 2)
+
+AirPlay-Empfänger-Plugin für Music Assistant: AirPlay 1 mit einstellbarer Latenz und AirPlay 2
+für mehrere Räume.
 
 Ein Plugin-Provider für [Music Assistant](https://music-assistant.io), mit dem iPhone, iPad, Mac
-oder iTunes per **klassischem AirPlay (AirPlay 1 / RAOP)** Musik an Music Assistant senden können.
+oder iTunes per **AirPlay 1 (RAOP) oder AirPlay 2** Musik an Music Assistant senden können.
 Jeder ausgewählte Music-Assistant-Player erscheint als eigener AirPlay-Empfänger. Was dorthin
 gestreamt wird, spielt auf diesem Player, inklusive Titel, Interpret, Album, Cover und Lautstärke.
 
 Den Empfang übernimmt [shairport-sync](https://github.com/mikebrady/shairport-sync). Das Plugin
 baut auf dem eingebauten Plugin „AirPlay Receiver“ von Music Assistant auf und ergänzt es um
 **einstellbare Latenz direkt in der Music-Assistant-Oberfläche**.
+
+Früher hieß das Projekt „AirPlay 1 Receiver (adjustable latency)“ (Repository
+`ma-airplay1-receiver`). Die interne Domain bleibt `airplay1_receiver`, damit gespeicherte
+Einstellungen (z. B. Latenz-Offsets pro Player) beim Update erhalten bleiben.
 
 | | eingebauter AirPlay Receiver | dieses Plugin |
 |---|---|---|
@@ -118,7 +125,7 @@ außerdem zur Home-App hinzufügen.
 
 1. Das Music-Assistant-Image enthält nur einen klassischen shairport-sync-Build. Deshalb lädt
    das Plugin beim ersten Start einmalig ein Paket aus den
-   [Releases dieses Repositorys](https://github.com/JaKobe924/ma-airplay1-receiver/releases)
+   [Releases dieses Repositorys](https://github.com/JaKobe924/better-airplay-receiver/releases)
    (ca. 50 MB, Prüfsumme fest im Code hinterlegt). Es enthält shairport-sync 5.6.3 als
    AirPlay-2-Build und den Zeitdienst NQPTP 1.2.9. Das Paket liegt im Datenordner von Music
    Assistant (`/data/airplay1_receiver/…`) und übersteht so Neustarts und Add-on-Updates. Gebaut
@@ -171,7 +178,7 @@ ein Ordner auf oberster Ebene, der wie die Domain heißt (`airplay1_receiver/`) 
 ### A) Über den Community-Katalog (Ziel)
 
 Sobald das Repository auf GitHub liegt und in der Registry von Music Assistant gelistet ist:
-*Einstellungen → Community-Katalog* einschalten, „AirPlay 1 Receiver (adjustable latency)“
+*Einstellungen → Community-Katalog* einschalten, „Better AirPlay Receiver for MA (AirPlay 2)“
 installieren und anschließend als Plugin hinzufügen. Updates kommen dann über den Katalog.
 
 ### B) Dev-Modus (Entwicklung, ohne Katalog)
@@ -192,12 +199,12 @@ Bis das Plugin im Community-Katalog liegt, kommt es per Skript in den Container 
 2. Im Terminal dieses Add-ons installieren oder aktualisieren:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/JaKobe924/ma-airplay1-receiver/main/scripts/ha-install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/JaKobe924/better-airplay-receiver/main/scripts/ha-install.sh | bash
 ```
 
 Das Skript lädt die neueste Version, **löscht die alte Kopie** im Container, kopiert die
 neue hinein und startet den Container mit `docker restart` neu. Beim Laden steht im Log von
-Music Assistant `AirPlay 1 Receiver <Version> loaded`. Daran sieht man, welche Version läuft.
+Music Assistant `Better AirPlay Receiver <Version> loaded`. Daran sieht man, welche Version läuft.
 
 Wenn Home Assistant das Add-on neu startet oder aktualisiert, legt es den Container neu an,
 und das Plugin ist weg. Dann das Skript erneut ausführen. Die Einstellungen des Plugins
@@ -233,11 +240,10 @@ services:
     network_mode: host
     volumes:
       - ./data:/data
-      - ./ma-airplay1-receiver/airplay1_receiver:<PROVIDER_ORDNER>/airplay1_receiver:ro
+      - ./better-airplay-receiver/airplay1_receiver:<PROVIDER_ORDNER>/airplay1_receiver:ro
 ```
 
-Danach in Music Assistant: *Einstellungen → Plugins → hinzufügen → AirPlay 1 Receiver
-(adjustable latency)* auswählen, Player wählen und die Latenz einstellen.
+Danach in Music Assistant: *Einstellungen → Plugins → hinzufügen → Better AirPlay Receiver for MA (AirPlay 2)* auswählen, Player wählen und die Latenz einstellen.
 
 ### Wichtig: eigene Empfänger nicht als AirPlay-Lautsprecher anzeigen
 

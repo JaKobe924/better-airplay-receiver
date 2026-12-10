@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Install or update the AirPlay 1 Receiver plugin in the Music Assistant add-on of
+# Install or update the Better AirPlay Receiver plugin in the Music Assistant add-on of
 # Home Assistant. Run it in the terminal of the "Advanced SSH & Web Terminal" add-on
 # (protection mode off, so the docker command is available):
 #
-#   curl -fsSL https://raw.githubusercontent.com/JaKobe924/ma-airplay1-receiver/main/scripts/ha-install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/JaKobe924/better-airplay-receiver/main/scripts/ha-install.sh | bash
 #
 # It downloads the latest version, replaces the plugin in the Music Assistant container
 # (removing any older copy first) and restarts the container with docker. The copy lives
@@ -11,7 +11,7 @@
 # recreates the container without it, run this again afterwards.
 set -euo pipefail
 
-REPO="${REPO:-JaKobe924/ma-airplay1-receiver}"
+REPO="${REPO:-JaKobe924/better-airplay-receiver}"
 BRANCH="${BRANCH:-main}"
 DOMAIN="airplay1_receiver"
 
@@ -43,4 +43,4 @@ docker exec "$MA" shairport-sync --version || echo "WARNING: shairport-sync not 
 
 echo "Restarting ${MA} ..."
 docker restart "$MA" >/dev/null
-echo "Done. The Music Assistant log shows 'AirPlay Receiver ${INSTALLED} loaded' once the plugin loads."
+echo "Done. The Music Assistant log shows 'Better AirPlay Receiver ${INSTALLED} loaded' once the plugin loads."

@@ -42,7 +42,7 @@
     }
   },
   "manifest": {
-    "name": "AirPlay 1 Receiver (adjustable latency)",
+    "name": "Better AirPlay Receiver for MA (AirPlay 2)",
     "description": "Receive classic AirPlay (AirPlay 1) audio streams and play them on Music Assistant players, with an adjustable latency."
   }
 }

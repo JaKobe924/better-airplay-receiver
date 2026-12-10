@@ -65,6 +65,8 @@ jobs:
               python3 -m pytest -p no:cacheprovider -v -rA -s tests"
 
       - name: Plugin downloads the pinned release bundle
+        # a release run builds the bundle the pin will name: it does not exist yet
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           docker run --rm --entrypoint sh \
             -e MA_AIRPLAY2_TEST_DOWNLOAD=1 -e PYTHONDONTWRITEBYTECODE=1 \

@@ -62,7 +62,7 @@ jobs:
             "$MA_IMAGE" -c "set -e; PY=\$(command -v python3); echo \$PY; \
               uv pip install -q --python \$PY pytest pytest-aiohttp \
                 || { \$PY -m ensurepip -q && \$PY -m pip install -q pytest pytest-aiohttp; }; \
-              python3 -m pytest -p no:cacheprovider -v tests"
+              python3 -m pytest -p no:cacheprovider -v -rA -s tests"
 
       - uses: actions/upload-artifact@v4
         with:

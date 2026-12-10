@@ -92,7 +92,7 @@ DACP-Dienst des Senders per mDNS (`iTunes_Ctrl_<ID>._dacp._tcp`) und schickt ihm
 | Pause / Stopp | `pause`, der Player zeigt sofort „pausiert“ |
 | Play | `play`, der Sender spielt weiter und der Player startet wieder |
 | Weiter / Zurück | `nextitem` / `previtem` |
-| Lautstärke am Player | `setproperty?dmcp.volume=…`, der Regler am iPhone/Mac bewegt sich mit |
+| Lautstärke am Player | nur der Regler **dieses Raums** am iPhone/Mac (`getspeakers`, dann `include-speaker-id`/`speaker-id` wie in shairport-sync); ohne Lautsprecherliste die Gesamtlautstärke (`dmcp.volume`) |
 | Lautstärke am iPhone/Mac | geht wie bisher an den Player |
 
 Damit Lautstärkeänderungen nicht hin- und herspringen, erkennt das Plugin das Echo eines gerade
@@ -136,8 +136,11 @@ außerdem zur Home-App hinzufügen.
   schon ein anderer AirPlay-2-Empfänger läuft (z. B. ein shairport-sync-Add-on).
 - Nur **64-Bit-Systeme** (x86_64, aarch64). 32-Bit-ARM (ältere Raspberry-Pi-Images) geht nicht.
 - **Feste AirPlay-Latenz** wirkt nur bei AirPlay 1. Der **Latenz-Offset** wirkt in beiden Modi.
-- **Fernsteuerung (Play/Pause/Skip)** nutzt weiter DACP. Ob ein Sender das bei AirPlay 2
-  anbietet, zeigt die Log-Zeile `offers remote control`. Fehlt sie, bleiben die Knöpfe grau.
+- **Steuerung und Lautstärke** laufen wie bei AirPlay 1 über DACP (iPhone und Mac bieten das
+  auch bei AirPlay 2 an, die Log-Zeile `offers remote control` zeigt es). Pause und Fortsetzen
+  meldet ein AirPlay-2-Sender über die Abspielrate (`paus`/`pres`); das Plugin behandelt das
+  wie bei AirPlay 1. Bei mehreren Räumen ändert die Lautstärke eines Players nur den Regler
+  dieses Raums am iPhone, nicht die Gesamtlautstärke aller Räume.
 - Eigenes Paket statt Download: `MA_AIRPLAY2_BUNDLE=/pfad/zum/ordner` (mit `bin/shairport-sync`
   und `bin/nqptp`).
 

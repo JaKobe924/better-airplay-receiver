@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 # the plugin version, shown in the log when it loads; keep in step with pyproject.toml
-PLUGIN_VERSION = "0.4.0"
+PLUGIN_VERSION = "0.4.1"
 
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
@@ -331,6 +331,20 @@ def is_supported_version(version: str, airplay2: bool = False) -> bool:
         and {"pipe", "metadata"} <= capabilities
         and ("AirPlay2" in capabilities) == airplay2
     )
+
+
+def is_airplay2_mode(value: Any) -> bool:
+    """
+    Return whether the AirPlay version setting selects AirPlay 2.
+
+    Plugin 0.4.0 stored the option's title ("AirPlay 2 (multi-room)") instead of its value
+    on Music Assistant 2.11, so that is accepted too.
+
+    :param value: The stored value of the AirPlay version setting.
+    """
+    if not isinstance(value, str):
+        return False
+    return value == AIRPLAY_MODE_2 or value.strip().lower().startswith("airplay 2")
 
 
 def airplay2_bundle_arch(machine: str) -> str | None:

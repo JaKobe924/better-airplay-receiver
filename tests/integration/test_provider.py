@@ -86,3 +86,14 @@ async def test_airplay2_mode_reports_taken_ptp_ports(mass: MusicAssistant) -> No
     with pytest.raises(Exception, match="UDP port") as err:
         await mass.config._create_provider_instance(DOMAIN, {"airplay_mode": "airplay2"})
     print(f"error shown to the user: {err.value}")
+
+
+async def test_airplay_mode_options_store_their_values() -> None:
+    """The GUI stores the option values the plugin checks, not their titles."""
+    from music_assistant.providers.airplay1_receiver.provider import (  # noqa: PLC0415
+        airplay_mode_config_entry,
+    )
+
+    entry = airplay_mode_config_entry()
+    assert {option.value for option in entry.options} == {"airplay1", "airplay2"}
+    assert entry.default_value in {option.value for option in entry.options}

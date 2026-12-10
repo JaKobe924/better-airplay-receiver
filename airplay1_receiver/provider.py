@@ -98,6 +98,7 @@ from .shairport import (
     airplay_receiver_ports,
     airplay_volume_from_percent,
     dacp_volume_command,
+    is_airplay2_mode,
     parse_player_latency_offsets,
     pipe_bytes_per_second,
     player_offset_for,
@@ -230,7 +231,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
         super().__init__(mass, manifest, config, SUPPORTED_FEATURES)
         self._shairport_bin: str | None = None
         # AirPlay 2 receivers need the NQPTP timing daemon, one for all of them
-        self._airplay2 = self.get_config_value(CONF_AIRPLAY_MODE) == AIRPLAY_MODE_2
+        self._airplay2 = is_airplay2_mode(self.get_config_value(CONF_AIRPLAY_MODE))
         self._nqptp_bin: str | None = None
         self._nqptp_proc: AsyncProcess | None = None
         self._nqptp_task: asyncio.Task[None] | None = None
@@ -1636,8 +1637,9 @@ def airplay_mode_config_entry() -> ConfigEntry:
         required=False,
         default_value=DEFAULT_AIRPLAY_MODE,
         options=[
-            ConfigValueOption("AirPlay 1 (classic)", AIRPLAY_MODE_1),
-            ConfigValueOption("AirPlay 2 (multi-room)", AIRPLAY_MODE_2),
+            # keywords: the order of value and title differs between model versions
+            ConfigValueOption(value=AIRPLAY_MODE_1, title="AirPlay 1 (classic)"),
+            ConfigValueOption(value=AIRPLAY_MODE_2, title="AirPlay 2 (multi-room)"),
         ],
     )
 

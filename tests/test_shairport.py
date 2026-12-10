@@ -188,6 +188,13 @@ class MiscTest(unittest.TestCase):
 class AirPlay2Test(unittest.TestCase):
     """AirPlay 2 mode: bundle, pipe format."""
 
+    def test_mode(self) -> None:
+        self.assertTrue(sps.is_airplay2_mode("airplay2"))
+        self.assertTrue(sps.is_airplay2_mode("AirPlay 2 (multi-room)"))
+        self.assertFalse(sps.is_airplay2_mode("airplay1"))
+        self.assertFalse(sps.is_airplay2_mode("AirPlay 1 (classic)"))
+        self.assertFalse(sps.is_airplay2_mode(None))
+
     def test_bundle_arch(self) -> None:
         self.assertEqual(sps.airplay2_bundle_arch("x86_64"), "x86_64")
         self.assertEqual(sps.airplay2_bundle_arch("AMD64"), "x86_64")

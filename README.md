@@ -91,8 +91,6 @@ ein Ordner auf oberster Ebene, der wie die Domain heißt (`airplay1_receiver/`) 
 Sobald das Repository auf GitHub liegt und in der Registry von Music Assistant gelistet ist:
 *Einstellungen → Community-Katalog* einschalten, „AirPlay 1 Receiver (adjustable latency)“
 installieren und anschließend als Plugin hinzufügen. Updates kommen dann über den Katalog.
-Vorher die Platzhalter `OWNER` in `airplay1_receiver/manifest.json` (`documentation`,
-`support_url`) durch den eigenen GitHub-Namen ersetzen und `codeowners` eintragen.
 
 ### B) Dev-Modus (Entwicklung, ohne Katalog)
 
@@ -202,8 +200,7 @@ Server im Dev-Modus, der die Provider dieses Repositorys lädt.
 
 ## Später in Music Assistant integrieren
 
-1. **Community-Katalog (empfohlen):** Repository auf GitHub veröffentlichen, Platzhalter im
-   Manifest ersetzen, Releases taggen und die Aufnahme in die Registry von Music Assistant
+1. **Community-Katalog (empfohlen):** Releases taggen und die Aufnahme in die Registry von Music Assistant
    beantragen. Das Layout passt bereits.
 2. **Patch für den AirPlay-Player-Provider** als PR einreichen (siehe oben).
 3. **Alternativ upstream:** Die Latenz-Einstellungen sind bewusst klein gehalten

@@ -42,9 +42,7 @@ async def test_latency_config_entries() -> None:
     } <= keys
 
 
-@pytest.mark.skipif(
-    not os.environ.get("MA_AIRPLAY2_BUNDLE"), reason="needs an AirPlay 2 bundle (MA_AIRPLAY2_BUNDLE)"
-)
+@pytest.mark.skipif(not os.environ.get("MA_AIRPLAY2_BUNDLE"), reason="needs an AirPlay 2 bundle")
 async def test_airplay2_mode_starts_nqptp(mass: MusicAssistant) -> None:
     """In AirPlay 2 mode the plugin loads the AirPlay 2 build and runs NQPTP."""
     config = await mass.config.save_provider_config(DOMAIN, {"airplay_mode": "airplay2"})

@@ -1,0 +1,78 @@
+name: AirPlay 2 bundle
+
+# Builds shairport-sync (AirPlay 2) + NQPTP for amd64 and arm64, tests the bundle in the
+# Music Assistant image, and attaches it to a GitHub release for tags "airplay2-v*".
+
+on:
+  push:
+    branches: [main, "airplay2*"]
+    paths:
+      - "airplay2/**"
+      - "airplay1_receiver/bin/shairport-sync.conf"
+      - ".github/workflows/airplay2-bundle.yml"
+    tags: ["airplay2-v*"]
+  pull_request:
+    paths:
+      - "airplay2/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MA_IMAGE: ghcr.io/music-assistant/server:2.11.0rc5
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build bundle
+        run: |
+          docker buildx build -f airplay2/Dockerfile --output type=local,dest=out airplay2
+          cat out/ma-airplay2/VERSION
+          tar -czf "ma-airplay2-${{ matrix.arch }}.tar.gz" -C out ma-airplay2
+          sha256sum "ma-airplay2-${{ matrix.arch }}.tar.gz" | tee "ma-airplay2-${{ matrix.arch }}.tar.gz.sha256"
+          ls -la ma-airplay2-*
+
+      - name: Smoke test in the Music Assistant image
+        run: |
+          docker run --rm --entrypoint python3 \
+            -v "$PWD:/w:ro" -v "$PWD/out:/bundle:ro" \
+            "$MA_IMAGE" /w/airplay2/smoke_test.py /bundle/ma-airplay2 \
+            /w/airplay1_receiver/bin/shairport-sync.conf
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ma-airplay2-${{ matrix.arch }}
+          path: ma-airplay2-${{ matrix.arch }}.tar.gz*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/airplay2-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "AirPlay 2 bundle ${GITHUB_REF_NAME#airplay2-}" \
+            --notes "shairport-sync (AirPlay 2) and NQPTP for the AirPlay receiver plugin, built for the Music Assistant image (Debian trixie)." \
+            ma-airplay2-*.tar.gz ma-airplay2-*.tar.gz.sha256

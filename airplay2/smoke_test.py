@@ -1,0 +1,118 @@
+"""
+Smoke test of the AirPlay 2 bundle inside the Music Assistant image.
+
+Starts NQPTP and one shairport-sync (AirPlay 2) receiver configured the way the plugin
+does it, and checks that the receiver hands over both of its mDNS services (_raop and
+_airplay) through the metadata pipe and keeps running.
+
+    python3 smoke_test.py <bundle folder> <config template>
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+BUNDLE, TEMPLATE = sys.argv[1], sys.argv[2]
+SHAIRPORT = os.path.join(BUNDLE, "bin", "shairport-sync")
+NQPTP = os.path.join(BUNDLE, "bin", "nqptp")
+
+
+def fail(message: str) -> None:
+    print(f"FAIL: {message}")
+    sys.exit(1)
+
+
+version = subprocess.run([SHAIRPORT, "--version"], capture_output=True, text=True, check=False)
+print("shairport-sync --version:", version.stdout.strip(), version.stderr.strip())
+capabilities = set(version.stdout.strip().split("-"))
+for needed in ("AirPlay2", "pipe", "metadata"):
+    if needed not in capabilities:
+        fail(f"build lacks {needed}")
+
+work = tempfile.mkdtemp()
+audio_pipe = os.path.join(work, "audio")
+meta_pipe = os.path.join(work, "meta")
+os.mkfifo(audio_pipe)
+os.mkfifo(meta_pipe)
+
+with open(TEMPLATE, encoding="utf-8") as file:
+    config = file.read()
+for key, value in {
+    "{AIRPLAY_NAME}": "Smoke Test",
+    "{PORT}": "7123",
+    "{METADATA_PIPE}": meta_pipe,
+    "{AUDIO_PIPE}": audio_pipe,
+    "{DEFAULT_VOLUME}": "-10.0",
+    "{LATENCY_OFFSET}": "0.000",
+    "{ACTIVE_STATE_TIMEOUT}": "10.0",
+    "{LATENCIES_BLOCK}": "",
+    "{PIPE_FORMAT_BLOCK}": '\toutput_format = "S32_LE";\n\toutput_rate = 48000;\n',
+}.items():
+    config = config.replace(key, value)
+config_file = os.path.join(work, "shairport-sync.conf")
+with open(config_file, "w", encoding="utf-8") as file:
+    file.write(config)
+print(config)
+
+nqptp = subprocess.Popen([NQPTP], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+time.sleep(1)
+if nqptp.poll() is not None:
+    fail(f"nqptp exited: {nqptp.stdout.read() if nqptp.stdout else ''}")
+print("nqptp running")
+
+# open the metadata FIFO before the receiver starts, as the plugin does
+meta_fd = os.open(meta_pipe, os.O_RDWR | os.O_NONBLOCK)
+# keep a reader on the audio FIFO so the pipe backend can open it
+audio_fd = os.open(audio_pipe, os.O_RDWR | os.O_NONBLOCK)
+shairport = subprocess.Popen(
+    [SHAIRPORT, "--configfile", config_file, "-v"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+)
+
+buffer = ""
+services: dict[str, str] = {}
+deadline = time.time() + 15
+while time.time() < deadline and len(services) < 2:
+    if shairport.poll() is not None:
+        break
+    try:
+        buffer += os.read(meta_fd, 65536).decode("utf-8", "ignore")
+    except BlockingIOError:
+        time.sleep(0.2)
+        continue
+    for item in re.findall(r"<item>.*?</item>", buffer, re.S):
+        if "<code>73767267</code>" not in item:  # svrg
+            continue
+        data = re.search(r'<data encoding="base64">\s*([^<]+)</data>', item)
+        if not data:
+            continue
+        payload = base64.b64decode(data.group(1)).decode()
+        service = re.search(r"^service=(.+)$", payload, re.M)
+        if service:
+            services[service.group(1)] = payload
+
+time.sleep(2)
+alive = shairport.poll() is None
+shairport.terminate()
+nqptp.terminate()
+output = shairport.communicate(timeout=10)[0]
+print("---- shairport-sync output ----")
+print(output[-6000:])
+print("---- services handed over ----")
+for service_type, payload in services.items():
+    print(service_type)
+    print(payload)
+if not alive:
+    fail("shairport-sync exited")
+for wanted in ("_raop._tcp", "_airplay._tcp"):
+    if wanted not in services:
+        fail(f"no {wanted} service was handed over")
+print("OK")

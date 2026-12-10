@@ -31,6 +31,9 @@ CONF_SYNC_VOLUME_TO_SENDER = "sync_volume_to_sender"
 
 # classic AirPlay always streams 44.1 kHz
 AIRPLAY_SAMPLE_RATE = 44100
+# what an AirPlay 2 receiver writes to its audio pipe (it transcodes every stream to it)
+AIRPLAY2_PIPE_FORMAT = "S32_LE"
+AIRPLAY2_PIPE_RATE = 48000
 
 # The offset is added to the latency the sender asks for (classic AirPlay senders ask
 # for about 2 s and delay their own video by the same amount). A negative offset makes
@@ -207,6 +210,7 @@ def render_shairport_config(
     default_volume: float,
     latency: LatencySettings,
     active_state_timeout: Any = DEFAULT_ACTIVE_STATE_TIMEOUT_S,
+    airplay2: bool = False,
 ) -> str:
     """
     Fill the shairport-sync configuration template of one receiver.
@@ -219,6 +223,7 @@ def render_shairport_config(
     :param default_volume: The initial AirPlay volume in dB (-30.0 .. 0.0).
     :param latency: The validated latency settings.
     :param active_state_timeout: Seconds of silence before playback counts as ended.
+    :param airplay2: The receiver runs an AirPlay 2 build: its pipe carries 48 kHz 32-bit.
     """
     timeout = _clamp(
         _to_int(active_state_timeout, DEFAULT_ACTIVE_STATE_TIMEOUT_S),
@@ -241,6 +246,12 @@ def render_shairport_config(
         "{LATENCY_OFFSET}": f"{latency.offset_seconds:.3f}",
         "{ACTIVE_STATE_TIMEOUT}": f"{float(timeout):.1f}",
         "{LATENCIES_BLOCK}": latencies_block,
+        "{PIPE_FORMAT_BLOCK}": (
+            f'\toutput_format = "{AIRPLAY2_PIPE_FORMAT}";\n'
+            f"\toutput_rate = {AIRPLAY2_PIPE_RATE};\n"
+            if airplay2
+            else ""
+        ),
     }
     content = template
     for placeholder, value in replacements.items():

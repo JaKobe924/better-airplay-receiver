@@ -17,7 +17,7 @@ baut auf dem eingebauten Plugin „AirPlay Receiver“ von Music Assistant auf u
 | Latenz-Offset pro Player | ❌ | ✅ |
 | feste AirPlay-Latenz | ❌ | ✅ (erweitert) |
 | Timeout für das Sitzungsende | ❌ | ✅ (erweitert) |
-| Play/Pause, Weiter/Zurück aus MA an den Sender | ❌ | ✅ (DACP) |
+| Play/Pause, Weiter/Zurück aus MA an den Sender | ❌ | ✅ (AirPlay 1: DACP, AirPlay 2: shairport-sync) |
 | Lautstärke aus MA am Sender-Regler | ❌ | ✅ |
 | Name des sendenden Geräts in den Metadaten | ❌ | ✅ |
 | **AirPlay 2** (mehrere Räume im iPhone, Home-App) | ❌ | ✅ (umschaltbar) |
@@ -45,7 +45,7 @@ Empfängers.
 | **Latenz-Offset pro Player** | `player_latency_offsets` | Text | leer | ersetzt den globalen Offset für einzelne Player |
 | Feste AirPlay-Latenz (ms) *(erweitert)* | `fixed_latency_ms` | 0, 100 … 7600 | 0 = Latenz des Senders | → `latencies.default` (in Frames bei 44,1 kHz) |
 | Sitzungsende nach Stille (s) *(erweitert)* | `active_state_timeout` | 1 … 60 | 10 | → `sessioncontrol.active_state_timeout` |
-| AirPlay-Sender fernsteuern | `remote_control` | an/aus | an | Play/Pause/Skip per DACP an den Sender |
+| AirPlay-Sender fernsteuern | `remote_control` | an/aus | an | Play/Pause/Skip an den Sender (DACP bzw. AirPlay 2) |
 | Lautstärke an den Sender zurückgeben | `sync_volume_to_sender` | an/aus | an | Player-Lautstärke → Regler am Sender |
 
 **Format für „Latenz-Offset pro Player“:** `Playername oder Player-ID = Offset in ms`, mehrere
@@ -136,11 +136,16 @@ außerdem zur Home-App hinzufügen.
   schon ein anderer AirPlay-2-Empfänger läuft (z. B. ein shairport-sync-Add-on).
 - Nur **64-Bit-Systeme** (x86_64, aarch64). 32-Bit-ARM (ältere Raspberry-Pi-Images) geht nicht.
 - **Feste AirPlay-Latenz** wirkt nur bei AirPlay 1. Der **Latenz-Offset** wirkt in beiden Modi.
-- **Steuerung und Lautstärke** laufen wie bei AirPlay 1 über DACP (iPhone und Mac bieten das
-  auch bei AirPlay 2 an, die Log-Zeile `offers remote control` zeigt es). Pause und Fortsetzen
-  meldet ein AirPlay-2-Sender über die Abspielrate (`paus`/`pres`); das Plugin behandelt das
-  wie bei AirPlay 1. Bei mehreren Räumen ändert die Lautstärke eines Players nur den Regler
-  dieses Raums am iPhone, nicht die Gesamtlautstärke aller Räume.
+- **Steuerung und Lautstärke:** AirPlay-2-Sender nehmen kein DACP mehr an (iOS ignoriert es,
+  siehe [shairport-sync#2186](https://github.com/mikebrady/shairport-sync/issues/2186)).
+  shairport-sync steuert sie stattdessen über den verschlüsselten AirPlay-2-Ereigniskanal.
+  Das geht ab Werk nur über MQTT, D-Bus oder MPRIS; ein kleiner Patch
+  ([airplay2/patches/shairport-sync-remote-pipe.patch](airplay2/patches/shairport-sync-remote-pipe.patch))
+  ergänzt eine Steuer-Pipe (`metadata.remote_pipe_name`), in die das Plugin `play`, `pause`,
+  `nextitem`, `previtem` und `volume N` schreibt. Das Plugin erkennt eine AirPlay-2-Sitzung am
+  Stream-Typ (`Realtime`/`Buffered`) und nutzt dann die Pipe, sonst DACP. Die Lautstärke ändert
+  nur den Regler **dieses** Raums am iPhone, nicht die Gesamtlautstärke aller Räume. Pause und
+  Fortsetzen meldet ein AirPlay-2-Sender über die Abspielrate (`paus`/`pres`).
 - Eigenes Paket statt Download: `MA_AIRPLAY2_BUNDLE=/pfad/zum/ordner` (mit `bin/shairport-sync`
   und `bin/nqptp`).
 

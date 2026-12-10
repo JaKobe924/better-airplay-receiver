@@ -395,6 +395,10 @@ class MetadataReader:
             # Send progress updates immediately (not batched with mden)
             if self.on_metadata and "elapsed_time" in self._current_metadata:
                 self.on_metadata({"elapsed_time": self._current_metadata["elapsed_time"]})
+        elif code == "styp" and isinstance(data, str):
+            # stream type: "Classic" (AirPlay 1) or "Realtime"/"Buffered" (AirPlay 2)
+            if self.on_metadata and data.strip():
+                self.on_metadata({"stream_type": data.strip()})
         elif code in DACP_METADATA_CODES and isinstance(data, str):
             # remote control of the sender: DACP-ID, Active-Remote token, address, name
             if self.on_metadata and data.strip():

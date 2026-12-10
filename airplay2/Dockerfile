@@ -33,11 +33,14 @@ RUN set -eux \
     && rm -rf .git \
     && autoreconf -fi && ./configure && make -j"$(nproc)"
 
+# remote control commands from a named pipe (AirPlay 2 remote control without MQTT/D-Bus)
+COPY patches/ /patches/
 RUN set -eux \
     && git init /src/shairport-sync && cd /src/shairport-sync \
     && git remote add origin https://github.com/mikebrady/shairport-sync.git \
     && git fetch --depth 1 origin "refs/tags/${SHAIRPORT_VERSION}" && git checkout FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "${SHAIRPORT_SHA}" \
+    && git apply /patches/shairport-sync-remote-pipe.patch \
     # without git metadata the binary reports its release version, which the plugin checks
     && rm -rf .git \
     && autoreconf -fi \
@@ -47,6 +50,7 @@ RUN set -eux \
         --with-stdout \
         --with-metadata \
         --with-metadata-pipe \
+        --with-remote-pipe \
         --without-avahi \
         --without-dns-sd \
         --with-ssl=openssl \

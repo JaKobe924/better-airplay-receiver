@@ -40,6 +40,8 @@ audio_pipe = os.path.join(work, "audio")
 meta_pipe = os.path.join(work, "meta")
 os.mkfifo(audio_pipe)
 os.mkfifo(meta_pipe)
+remote_pipe = os.path.join(work, "remote")
+os.mkfifo(remote_pipe)
 
 with open(TEMPLATE, encoding="utf-8") as file:
     config = file.read()
@@ -53,6 +55,7 @@ for key, value in {
     "{ACTIVE_STATE_TIMEOUT}": "10.0",
     "{LATENCIES_BLOCK}": "",
     "{PIPE_FORMAT_BLOCK}": '\toutput_format = "S32_LE";\n\toutput_rate = 48000;\n',
+    "{REMOTE_PIPE_LINE}": f'\tremote_pipe_name = "{remote_pipe}";\n',
 }.items():
     config = config.replace(key, value)
 config_file = os.path.join(work, "shairport-sync.conf")
@@ -99,6 +102,9 @@ while time.time() < deadline and len(services) < 2:
         if service:
             services[service.group(1)] = payload
 
+# commands without a session are taken and ignored, and must not stop the receiver
+with open(remote_pipe, "w", encoding="ascii") as remote:
+    remote.write("pause\nvolume 40\nnonsense\n")
 time.sleep(2)
 alive = shairport.poll() is None
 shairport.terminate()
@@ -112,6 +118,10 @@ for service_type, payload in services.items():
     print(payload)
 if not alive:
     fail("shairport-sync exited")
+if "remote pipe: listening" not in output:
+    fail("the remote pipe was not opened")
+if 'unknown command "nonsense"' not in output:
+    fail("the remote pipe did not read the commands")
 for wanted in ("_raop._tcp", "_airplay._tcp"):
     if wanted not in services:
         fail(f"no {wanted} service was handed over")

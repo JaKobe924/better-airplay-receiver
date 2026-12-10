@@ -77,6 +77,7 @@ from .shairport import (
     ACTIVE_STATE_TIMEOUT_MAX_S,
     ACTIVE_STATE_TIMEOUT_MIN_S,
     AIRPLAY2_PIPE_RATE,
+    AIRPLAY2_STREAM_TYPES,
     AIRPLAY_MODE_1,
     AIRPLAY_MODE_2,
     CONF_ACTIVE_STATE_TIMEOUT,
@@ -101,6 +102,7 @@ from .shairport import (
     parse_player_latency_offsets,
     pipe_bytes_per_second,
     player_offset_for,
+    remote_pipe_line,
     render_shairport_config,
     speaker_id_from_raop_name,
 )
@@ -211,6 +213,11 @@ class _ReceiverDaemon:
     last_volume_sent_at: float = 0.0
     # the receiver's speaker id at the sender (from its RAOP service name)
     speaker_id: int | None = None
+    # AirPlay 2 build: remote control commands for shairport-sync, which controls AirPlay 2
+    # senders over their event channel (they no longer take DACP)
+    remote_pipe: AsyncNamedPipeWriter | None = None
+    # the current session is AirPlay 2 (stream type "Realtime" or "Buffered")
+    airplay2_session: bool = False
 
     def cover_art_path(self, img_hash: str) -> str:
         """
@@ -449,6 +456,11 @@ class AirPlay1ReceiverProvider(PluginProvider):
         daemon.last_volume_sent_at = time.time()
         if not self._remote_control_enabled or daemon.remote is None:
             return
+        if self._uses_remote_pipe(daemon):
+            # shairport-sync sets only this speaker's volume at the sender
+            with suppress(PlayerCommandFailed):
+                await self._send_pipe_command(daemon, "volume", volume)
+            return
         try:
             # only this receiver's speaker, not every speaker the sender plays on
             await daemon.remote.set_volume(volume, daemon.speaker_id)
@@ -456,14 +468,44 @@ class AirPlay1ReceiverProvider(PluginProvider):
             # a sender without a volume control must not make the player's volume fail
             self.logger.debug("Could not set the AirPlay sender's volume: %s", err)
 
+    def _uses_remote_pipe(self, daemon: _ReceiverDaemon) -> bool:
+        """Return whether the sender of a receiver is controlled through shairport-sync."""
+        return daemon.airplay2_session and daemon.remote_pipe is not None
+
+    def _can_control(self, daemon: _ReceiverDaemon) -> bool:
+        """Return whether the sender streaming to a receiver can be controlled right now."""
+        return self._uses_remote_pipe(daemon) or bool(daemon.remote and daemon.remote.available)
+
+    async def _send_pipe_command(
+        self, daemon: _ReceiverDaemon, command: str, volume: float | None = None
+    ) -> None:
+        """
+        Hand a remote control command to a receiver's shairport-sync (AirPlay 2 sessions).
+
+        :raises PlayerCommandFailed: When shairport-sync does not take the command.
+        """
+        assert daemon.remote_pipe is not None
+        line = remote_pipe_line(command, volume)
+        self.logger.debug("AirPlay 2 remote control of '%s': %s", daemon.airplay_name, line)
+        if not await daemon.remote_pipe.write(line):
+            msg = f"the AirPlay receiver '{daemon.airplay_name}' did not take '{command}'"
+            self.logger.warning("AirPlay remote control failed: %s", msg)
+            raise PlayerCommandFailed(f"AirPlay remote control failed: {msg}")
+
     async def _send_remote_command(self, daemon: _ReceiverDaemon, command: str) -> None:
         """
-        Send a DACP command to the sender streaming to a receiver.
+        Send a remote control command to the sender streaming to a receiver.
+
+        AirPlay 2 senders are controlled by shairport-sync over their event channel, classic
+        AirPlay senders over DACP.
 
         :raises PlayerCommandFailed: When remote control is off or the sender can't be reached.
         """
         if not self._remote_control_enabled or daemon.remote is None:
             raise PlayerCommandFailed("Remote control of AirPlay senders is switched off")
+        if self._uses_remote_pipe(daemon):
+            await self._send_pipe_command(daemon, command)
+            return
         try:
             await daemon.remote.send(command)
         except DacpError as err:
@@ -485,8 +527,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
         return bool(
             self._remote_control_enabled
             and self.get_config_value(CONF_SYNC_VOLUME_TO_SENDER) is not False
-            and daemon.remote is not None
-            and daemon.remote.available
+            and self._can_control(daemon)
             and daemon.client_active
         )
 
@@ -514,10 +555,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
     def _refresh_source_caps(self, daemon: _ReceiverDaemon) -> None:
         """Advertise the controls of a receiver's source that work right now."""
         controllable = bool(
-            daemon.client_active
-            and self._remote_control_enabled
-            and daemon.remote is not None
-            and daemon.remote.available
+            daemon.client_active and self._remote_control_enabled and self._can_control(daemon)
         )
         source = daemon.audio_source
         if (source.can_initiate, source.can_play_pause, source.can_next_previous) == (
@@ -538,7 +576,9 @@ class AirPlay1ReceiverProvider(PluginProvider):
             daemon.airplay_name,
             "enabled" if controllable else "disabled",
             daemon.client_active,
-            bool(daemon.remote and daemon.remote.available),
+            "AirPlay 2"
+            if self._uses_remote_pipe(daemon)
+            else bool(daemon.remote and daemon.remote.available),
         )
         # the standing source entry feeds the connected player's cached source list
         self.mass.players.trigger_player_update(daemon.player_id)
@@ -851,6 +891,10 @@ class AirPlay1ReceiverProvider(PluginProvider):
             stream_metadata=StreamMetadata(title=""),
         )
         daemon.remote = DacpRemote(self.mass, self.logger)
+        if self._airplay2:
+            daemon.remote_pipe = AsyncNamedPipeWriter(
+                f"{runtime_path}/ma_airplay1_remote_{receiver_key}"
+            )
         self._daemons[player_id] = daemon
         self._setup_shairport_daemon(daemon)
 
@@ -1064,6 +1108,8 @@ class AirPlay1ReceiverProvider(PluginProvider):
         # Create named pipes for audio and metadata
         await daemon.audio_pipe.create()
         await daemon.metadata_pipe.create()
+        if daemon.remote_pipe is not None:
+            await daemon.remote_pipe.create()
 
         # Create configuration file
         await self._create_config_file(daemon)
@@ -1072,6 +1118,8 @@ class AirPlay1ReceiverProvider(PluginProvider):
         """Clean up named pipes and configuration file."""
         await daemon.audio_pipe.remove()
         await daemon.metadata_pipe.remove()
+        if daemon.remote_pipe is not None:
+            await daemon.remote_pipe.remove()
         await check_output("rm", "-f", daemon.config_file)
 
     async def _create_config_file(self, daemon: _ReceiverDaemon) -> None:
@@ -1099,6 +1147,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
             latency=daemon.latency,
             active_state_timeout=self.get_config_value(CONF_ACTIVE_STATE_TIMEOUT),
             airplay2=self._airplay2,
+            remote_pipe=daemon.remote_pipe.path if daemon.remote_pipe else None,
         )
 
         # Write config file
@@ -1319,6 +1368,18 @@ class AirPlay1ReceiverProvider(PluginProvider):
             )
             return
 
+        if "stream_type" in metadata:
+            airplay2_session = metadata["stream_type"] in AIRPLAY2_STREAM_TYPES
+            if airplay2_session != daemon.airplay2_session:
+                daemon.airplay2_session = airplay2_session
+                if self._uses_remote_pipe(daemon):
+                    self.logger.info(
+                        "AirPlay 2 sender on '%s' is controlled through shairport-sync",
+                        daemon.airplay_name,
+                    )
+                self._refresh_source_caps(daemon)
+            return
+
         if "dacp" in metadata:
             self._handle_dacp_update(daemon, metadata["dacp"])
             if "sender_name" not in metadata["dacp"]:
@@ -1399,6 +1460,8 @@ class AirPlay1ReceiverProvider(PluginProvider):
                 )
         elif play_state == "stopped":
             self.logger.info("AirPlay playback stopped")
+            # the next session reports its own stream type
+            daemon.airplay2_session = False
             self._cancel_pending_pause(daemon)
             daemon.paused_player_id = None
             # Reset volume event flag for next session

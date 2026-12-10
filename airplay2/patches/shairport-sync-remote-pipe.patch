@@ -1,0 +1,216 @@
+diff --git a/Makefile.am b/Makefile.am
+index 242c7f6..f6b7361 100644
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -49,6 +49,10 @@ if USE_REMOTE_CONTROL
+ shairport_sync_SOURCES +=   remote/remote.c
+ endif
+ 
++if USE_REMOTE_PIPE
++shairport_sync_SOURCES +=   remote/remote_pipe.c
++endif
++
+ if BUILD_FOR_DARWIN
+   AM_CXXFLAGS = -I/usr/local/include -Wno-multichar -Wall -Wextra -Wno-deprecated-declarations -pthread -DSYSCONFDIR=\"$(sysconfdir)\"
+   AM_CFLAGS = --include=config.h --include=utilities/debug.h -Wno-multichar -Wall -Wextra -Wno-deprecated-declarations -pthread -DSYSCONFDIR=\"$(sysconfdir)\"
+diff --git a/configure.ac b/configure.ac
+index ec87126..ca2d3a3 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -399,7 +399,13 @@ if test "x$with_mpris_interface" = "xyes" || test "x$with_dbus_interface" = "xye
+   AC_DEFINE([CONFIG_DACP_CLIENT], 1, [DACP client needed for extended metadata support.])
+ fi
+ AM_CONDITIONAL([USE_DACP_CLIENT], [test "x$REQUESTED_EXTENDED_METADATA_AND_REMOTE_CONTROL_SUPPORT" = "x1"])
+-AM_CONDITIONAL([USE_REMOTE_CONTROL], [test "x$REQUESTED_EXTENDED_METADATA_AND_REMOTE_CONTROL_SUPPORT" = "x1"])
++# Remote control commands from a named pipe (metadata.remote_pipe_name)
++AC_ARG_WITH(remote-pipe, [AS_HELP_STRING([--with-remote-pipe],[accept remote control commands from a named pipe])])
++if test "x$with_remote_pipe" = "xyes" ; then
++  AC_DEFINE([CONFIG_REMOTE_PIPE], 1, [Accept remote control commands from a named pipe.])
++fi
++AM_CONDITIONAL([USE_REMOTE_PIPE], [test "x$with_remote_pipe" = "xyes"])
++AM_CONDITIONAL([USE_REMOTE_CONTROL], [test "x$REQUESTED_EXTENDED_METADATA_AND_REMOTE_CONTROL_SUPPORT" = "x1" || test "x$with_remote_pipe" = "xyes"])
+ 
+ 
+ if test "x$REQUESTED_EXTENDED_METADATA_AND_REMOTE_CONTROL_SUPPORT" = "x1" || test "x$with_metadata" = "xyes" || test "x$with_metadata_pipe" = "xyes" || test "x$with_metadata_multicast" = "xyes" ; then
+diff --git a/remote/remote_pipe.c b/remote/remote_pipe.c
+new file mode 100644
+index 0000000..5ad713f
+--- /dev/null
++++ b/remote/remote_pipe.c
+@@ -0,0 +1,139 @@
++/*
++ * Remote control pipe. This file is part of Shairport Sync.
++ *
++ * Lets another program on the host send remote control commands to the source, one
++ * per line, through a named pipe -- like the metadata pipe, the other way round. It
++ * reaches the same remote control functions as the MQTT, D-Bus and MPRIS interfaces,
++ * so AirPlay 2 sources are controlled over the AirPlay 2 event channel, without any of
++ * those services on the host.
++ *
++ * Commands (one per line):
++ *   play, pause, playpause, stop, nextitem, previtem, beginff, beginrew,
++ *   volumeup, volumedown -- as the MQTT remote commands
++ *   volume <0-100>       -- set this speaker's volume at the source
++ *
++ * Configuration: metadata.remote_pipe_name = "/path/to/fifo";
++ *
++ * Permission is hereby granted, free of charge, to any person
++ * obtaining a copy of this software and associated documentation
++ * files (the "Software"), to deal in the Software without
++ * restriction, including without limitation the rights to use,
++ * copy, modify, merge, publish, distribute, sublicense, and/or
++ * sell copies of the Software, and to permit persons to whom the
++ * Software is furnished to do so, subject to the following
++ * conditions:
++ *
++ * The above copyright notice and this permission notice shall be
++ * included in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
++ * OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
++ * HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
++ * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
++ * OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++#include "remote_pipe.h"
++#include "common.h"
++#include "remote.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static pthread_t remote_pipe_thread;
++static char *remote_pipe_name = NULL;
++
++static const struct {
++  const char *name;
++  simple_command_t command;
++} remote_pipe_commands[] = {
++    {"play", rcsc_play},           {"pause", rcsc_pause},
++    {"playpause", rcsc_play_pause}, {"stop", rcsc_stop},
++    {"nextitem", rcsc_next_item},  {"previtem", rcsc_previous_item},
++    {"beginff", rcsc_fast_forward}, {"beginrew", rcsc_rewind},
++    {"volumeup", rcsc_volume_up},  {"volumedown", rcsc_volume_down},
++    {NULL, rcsc_not_a_command}};
++
++static void remote_pipe_handle_line(char *line) {
++  // strip the line end and surrounding blanks
++  size_t length = strlen(line);
++  while ((length > 0) && ((line[length - 1] == '\n') || (line[length - 1] == '\r') ||
++                          (line[length - 1] == ' ') || (line[length - 1] == '\t')))
++    line[--length] = '\0';
++  while ((*line == ' ') || (*line == '\t'))
++    line++;
++  if (*line == '\0')
++    return;
++
++  if (strncmp(line, "volume ", strlen("volume ")) == 0) {
++    char *end = NULL;
++    long volume = strtol(line + strlen("volume "), &end, 10);
++    if ((end != NULL) && (*end == '\0') && (volume >= 0) && (volume <= 100)) {
++      debug(2, "remote pipe: set volume to %ld.", volume);
++      remote_set_integer_percent_volume((int)volume);
++    } else {
++      warn("remote pipe: invalid volume command \"%s\".", line);
++    }
++    return;
++  }
++
++  int i;
++  for (i = 0; remote_pipe_commands[i].name != NULL; i++) {
++    if (strcmp(line, remote_pipe_commands[i].name) == 0) {
++      debug(2, "remote pipe: command \"%s\".", line);
++      remote_simple_command(remote_pipe_commands[i].command);
++      return;
++    }
++  }
++  warn("remote pipe: unknown command \"%s\".", line);
++}
++
++static void *remote_pipe_thread_function(__attribute__((unused)) void *ignore) {
++  // opened for reading and writing, so the pipe neither blocks the open nor reports
++  // end-of-file while no writer has it open
++  int fd = open(remote_pipe_name, O_RDWR);
++  if (fd < 0) {
++    warn("remote pipe: can not open \"%s\": %s.", remote_pipe_name, strerror(errno));
++    pthread_exit(NULL);
++  }
++  FILE *stream = fdopen(fd, "r");
++  if (stream == NULL) {
++    close(fd);
++    warn("remote pipe: can not read \"%s\".", remote_pipe_name);
++    pthread_exit(NULL);
++  }
++  debug(1, "remote pipe: listening on \"%s\".", remote_pipe_name);
++  char line[256];
++  while (fgets(line, sizeof(line), stream) != NULL) {
++    remote_pipe_handle_line(line);
++  }
++  fclose(stream);
++  pthread_exit(NULL);
++}
++
++void remote_pipe_start(void) {
++  const char *str = NULL;
++  if ((config.cfg == NULL) ||
++      (config_lookup_non_empty_string(config.cfg, "metadata.remote_pipe_name", &str) == 0))
++    return;
++  remote_pipe_name = strdup(str);
++  if (remote_pipe_name == NULL)
++    return;
++  // create the pipe if it is not there yet
++  if ((mkfifo(remote_pipe_name, 0600) != 0) && (errno != EEXIST)) {
++    warn("remote pipe: can not create \"%s\": %s.", remote_pipe_name, strerror(errno));
++    return;
++  }
++  if (named_pthread_create(&remote_pipe_thread, NULL, remote_pipe_thread_function, NULL,
++                           "remote_pipe") != 0)
++    warn("remote pipe: can not start its thread.");
++}
+diff --git a/remote/remote_pipe.h b/remote/remote_pipe.h
+new file mode 100644
+index 0000000..fcfa692
+--- /dev/null
++++ b/remote/remote_pipe.h
+@@ -0,0 +1,5 @@
++#pragma once
++
++// Start reading remote control commands from the pipe named in
++// metadata.remote_pipe_name, if it is set.
++void remote_pipe_start(void);
+diff --git a/shairport.c b/shairport.c
+index a9cf7fb..021158e 100644
+--- a/shairport.c
++++ b/shairport.c
+@@ -104,6 +104,10 @@
+ #include "dbus/dbus-service.h"
+ #endif
+ 
++#ifdef CONFIG_REMOTE_PIPE
++#include "remote/remote_pipe.h"
++#endif
++
+ #ifdef CONFIG_MQTT
+ #include "mqtt.h"
+ #endif
+@@ -3765,6 +3769,10 @@ int main(int argc, char **argv) {
+   }
+ #endif
+ 
++#ifdef CONFIG_REMOTE_PIPE
++  remote_pipe_start();
++#endif
++
+ #if defined(CONFIG_DBUS_INTERFACE) || defined(CONFIG_MPRIS_INTERFACE)
+   glib_worker_thread = g_thread_new("glib worker", glib_worker_thread_function, NULL);
+ #endif

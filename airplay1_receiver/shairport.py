@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
 
 # the plugin version, shown in the log when it loads; keep in step with pyproject.toml
-PLUGIN_VERSION = "0.5.0"
+PLUGIN_VERSION = "0.6.0"
 
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
@@ -37,7 +37,7 @@ DEFAULT_AIRPLAY_MODE = AIRPLAY_MODE_1
 # The AirPlay 2 bundle (shairport-sync built for AirPlay 2 plus NQPTP, with their
 # libraries), built by .github/workflows/airplay2-bundle.yml and downloaded once into
 # Music Assistant's data folder. The checksums pin the exact release files.
-AIRPLAY2_BUNDLE_RELEASE = "airplay2-v1"
+AIRPLAY2_BUNDLE_RELEASE = "airplay2-v2"
 AIRPLAY2_BUNDLE_URL = (
     "https://github.com/JaKobe924/ma-airplay1-receiver/releases/download/"
     "{release}/ma-airplay2-{arch}.tar.gz"
@@ -56,6 +56,31 @@ AIRPLAY2_BUNDLE_ARCHES = {
 
 # classic AirPlay always streams 44.1 kHz
 AIRPLAY_SAMPLE_RATE = 44100
+# the commands of the remote pipe of the AirPlay 2 build (as the MQTT remote commands)
+REMOTE_PIPE_COMMANDS = frozenset(
+    {"play", "pause", "playpause", "stop", "nextitem", "previtem", "volumeup", "volumedown"}
+)
+# stream types (metadata 'styp') of AirPlay 2 sessions; classic sessions are "Classic"
+AIRPLAY2_STREAM_TYPES = frozenset({"Realtime", "Buffered"})
+
+
+def remote_pipe_line(command: str, volume: float | None = None) -> bytes:
+    """
+    Return the line that sends a command through the remote pipe of a receiver.
+
+    :param command: A command of REMOTE_PIPE_COMMANDS, or "volume".
+    :param volume: The volume (0-100) for the "volume" command.
+    :raises ValueError: For an unknown command or a missing volume.
+    """
+    if command == "volume":
+        if volume is None:
+            raise ValueError("the volume command needs a volume")
+        return f"volume {max(0, min(100, round(volume)))}\n".encode()
+    if command not in REMOTE_PIPE_COMMANDS:
+        raise ValueError(f"unknown remote pipe command: {command}")
+    return f"{command}\n".encode()
+
+
 # what an AirPlay 2 receiver writes to its audio pipe (it transcodes every stream to it)
 AIRPLAY2_PIPE_FORMAT = "S32_LE"
 AIRPLAY2_PIPE_RATE = 48000
@@ -236,6 +261,7 @@ def render_shairport_config(
     latency: LatencySettings,
     active_state_timeout: Any = DEFAULT_ACTIVE_STATE_TIMEOUT_S,
     airplay2: bool = False,
+    remote_pipe: str | None = None,
 ) -> str:
     """
     Fill the shairport-sync configuration template of one receiver.
@@ -249,6 +275,8 @@ def render_shairport_config(
     :param latency: The validated latency settings.
     :param active_state_timeout: Seconds of silence before playback counts as ended.
     :param airplay2: The receiver runs an AirPlay 2 build: its pipe carries 48 kHz 32-bit.
+    :param remote_pipe: The named pipe the receiver reads remote control commands from (an
+        AirPlay 2 build with the remote pipe patch), if any.
     """
     timeout = _clamp(
         _to_int(active_state_timeout, DEFAULT_ACTIVE_STATE_TIMEOUT_S),
@@ -274,6 +302,11 @@ def render_shairport_config(
         "{PIPE_FORMAT_BLOCK}": (
             f'\toutput_format = "{AIRPLAY2_PIPE_FORMAT}";\n\toutput_rate = {AIRPLAY2_PIPE_RATE};\n'
             if airplay2
+            else ""
+        ),
+        "{REMOTE_PIPE_LINE}": (
+            f'\tremote_pipe_name = "{escape_libconfig_string(remote_pipe)}";\n'
+            if remote_pipe
             else ""
         ),
     }

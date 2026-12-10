@@ -114,3 +114,17 @@ async def test_airplay2_pause_and_resume_items() -> None:
     for code in ("paus", "pres", "pfls", "prsm"):
         await reader._process_metadata_item("ssnc", code, None)
     assert states == ["flushed", "resumed", "flushed", "resumed"]
+
+
+async def test_stream_type_item() -> None:
+    """The stream type tells AirPlay 2 sessions ("Realtime", "Buffered") from classic ones."""
+    import logging  # noqa: PLC0415
+
+    from music_assistant.providers.airplay1_receiver.metadata import (  # noqa: PLC0415
+        MetadataReader,
+    )
+
+    items: list[dict[str, str]] = []
+    reader = MetadataReader("/nonexistent", logging.getLogger(__name__), items.append)
+    await reader._process_metadata_item("ssnc", "styp", "Buffered")
+    assert items == [{"stream_type": "Buffered"}]

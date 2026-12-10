@@ -188,6 +188,27 @@ class MiscTest(unittest.TestCase):
 class AirPlay2Test(unittest.TestCase):
     """AirPlay 2 mode: bundle, pipe format."""
 
+    def test_remote_pipe_lines(self) -> None:
+        self.assertEqual(sps.remote_pipe_line("pause"), b"pause\n")
+        self.assertEqual(sps.remote_pipe_line("nextitem"), b"nextitem\n")
+        self.assertEqual(sps.remote_pipe_line("volume", 41.6), b"volume 42\n")
+        self.assertEqual(sps.remote_pipe_line("volume", 150), b"volume 100\n")
+        with self.assertRaises(ValueError):
+            sps.remote_pipe_line("volume")
+        with self.assertRaises(ValueError):
+            sps.remote_pipe_line("rm -rf /")
+        # every DACP command the plugin sends has a remote pipe counterpart
+        self.assertLessEqual(set(sps.DACP_COMMANDS.values()), sps.REMOTE_PIPE_COMMANDS)
+
+    def test_remote_pipe_in_config(self) -> None:
+        latency = sps.LatencySettings.from_values()
+        self.assertNotIn("remote_pipe_name", render(latency))
+        config = render(latency, airplay2=True, remote_pipe="/tmp/remote")
+        self.assertIn('remote_pipe_name = "/tmp/remote";', config)
+        # in the metadata section, next to the metadata pipe
+        metadata = config.split("metadata =", 1)[1].split("};", 1)[0]
+        self.assertIn("remote_pipe_name", metadata)
+
     def test_mode(self) -> None:
         self.assertTrue(sps.is_airplay2_mode("airplay2"))
         self.assertTrue(sps.is_airplay2_mode("AirPlay 2 (multi-room)"))

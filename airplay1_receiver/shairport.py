@@ -43,8 +43,8 @@ AIRPLAY2_BUNDLE_URL = (
     "{release}/ma-airplay2-{arch}.tar.gz"
 )
 AIRPLAY2_BUNDLE_SHA256: dict[str, str] = {
-    "x86_64": "7dc461e5e38b966daf592314142d736b16d3b94fed8d395b1728290e62e842ca",
-    "aarch64": "1bac74b6ded9f08f82a0348445c08dcd2f8da797e011e2c74053d0d09b5fa57e",
+    "x86_64": "ff7e8e9b05326417d2b188fc328a40eef1bd091e807039e0047f04706028e18d",
+    "aarch64": "f67fc3d13596b97a209b852ce546bb265db9a98ff993c6d30b8f759133701c03",
 }
 # platform.machine() spellings of the architectures the bundle is built for
 AIRPLAY2_BUNDLE_ARCHES = {

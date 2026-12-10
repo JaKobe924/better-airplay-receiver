@@ -43,4 +43,4 @@ docker exec "$MA" shairport-sync --version || echo "WARNING: shairport-sync not 
 
 echo "Restarting ${MA} ..."
 docker restart "$MA" >/dev/null
-echo "Done. The Music Assistant log shows 'AirPlay 1 Receiver ${INSTALLED}' once the plugin loads."
+echo "Done. The Music Assistant log shows 'AirPlay Receiver ${INSTALLED} loaded' once the plugin loads."

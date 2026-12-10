@@ -64,6 +64,17 @@ jobs:
                 || { \$PY -m ensurepip -q && \$PY -m pip install -q pytest pytest-aiohttp; }; \
               python3 -m pytest -p no:cacheprovider -v -rA -s tests"
 
+      - name: Plugin downloads the pinned release bundle
+        run: |
+          docker run --rm --entrypoint sh \
+            -e MA_AIRPLAY2_TEST_DOWNLOAD=1 -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$PWD:/w:ro" -w /w \
+            "$MA_IMAGE" -c "set -e; PY=\$(command -v python3); \
+              uv pip install -q --python \$PY pytest pytest-aiohttp \
+                || { \$PY -m ensurepip -q && \$PY -m pip install -q pytest pytest-aiohttp; }; \
+              python3 -m pytest -p no:cacheprovider -v -rA -s \
+                tests/integration/test_provider.py::test_airplay2_mode_starts_nqptp"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ma-airplay2-${{ matrix.arch }}

@@ -3,7 +3,7 @@
   "domain": "better_airplay_receiver",
   "stage": "beta",
   "name": "Better AirPlay Receiver for MA (AirPlay 2)",
-  "description": "Receive classic AirPlay (AirPlay 1) audio streams and play them on Music Assistant players, with an adjustable latency.",
+  "description": "Turn Music Assistant players into AirPlay 2 speakers: multi-room from iPhone, iPad and Mac, with play/pause/skip and per-room volume from Music Assistant and an adjustable latency per player. AirPlay 2 mode downloads a pinned shairport-sync AirPlay 2 build once; AirPlay 1 mode is also available.",
   "codeowners": ["@JaKobe924"],
   "provides": ["audio_source"],
   "icon": "mdi-cast-audio-variant",

@@ -26,7 +26,7 @@
     },
     "remote_control": {
       "label": "Control the AirPlay sender",
-      "description": "Play/pause, next and previous in Music Assistant are sent to the device that streams (Music app on iPhone/Mac, iTunes and other apps that support AirPlay remote control, DACP)."
+      "description": "Play/pause, next and previous in Music Assistant are sent to the device that streams: over AirPlay 2 to iPhone, iPad and Mac, over DACP to classic AirPlay senders (Music app, iTunes)."
     },
     "sync_volume_to_sender": {
       "label": "Sync volume to the sender",
@@ -43,6 +43,6 @@
   },
   "manifest": {
     "name": "Better AirPlay Receiver for MA (AirPlay 2)",
-    "description": "Receive classic AirPlay (AirPlay 1) audio streams and play them on Music Assistant players, with an adjustable latency."
+    "description": "Turn Music Assistant players into AirPlay 2 speakers: multi-room from iPhone, iPad and Mac, with controls and per-room volume from Music Assistant and an adjustable latency. AirPlay 1 is available too."
   }
 }

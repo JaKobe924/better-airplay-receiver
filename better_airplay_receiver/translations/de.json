@@ -2,7 +2,7 @@
   "config_entries": {
     "connected_players": {
       "label": "Verbundene Wiedergabegeräte",
-      "description": "Die Music-Assistant-Player, die per AirPlay 1 erreichbar sein sollen. Jeder ausgewählte Player erscheint als eigener AirPlay-Empfänger; dorthin gestreamte Musik spielt auf diesem Player. Leer lassen, um den Empfänger nicht zu nutzen."
+      "description": "Die Music-Assistant-Player, die per AirPlay erreichbar sein sollen. Jeder ausgewählte Player erscheint als eigener AirPlay-Empfänger; dorthin gestreamte Musik spielt auf diesem Player. Leer lassen, um den Empfänger nicht zu nutzen."
     },
     "publish_name_template": {
       "label": "Angegebener Gerätename",
@@ -26,7 +26,7 @@
     },
     "remote_control": {
       "label": "AirPlay-Sender fernsteuern",
-      "description": "Play/Pause, Weiter und Zurück in Music Assistant werden an das sendende Gerät geschickt (Musik-App auf iPhone/Mac, iTunes und andere Apps mit AirPlay-Fernsteuerung, DACP)."
+      "description": "Play/Pause, Weiter und Zurück in Music Assistant werden an das sendende Gerät geschickt: per AirPlay 2 an iPhone, iPad und Mac, per DACP an klassische AirPlay-Sender (Musik-App, iTunes)."
     },
     "sync_volume_to_sender": {
       "label": "Lautstärke an den Sender zurückgeben",
@@ -43,6 +43,6 @@
   },
   "manifest": {
     "name": "Better AirPlay Receiver for MA (AirPlay 2)",
-    "description": "Empfängt klassische AirPlay-Streams (AirPlay 1) und spielt sie auf Music-Assistant-Playern ab, mit einstellbarer Latenz."
+    "description": "Macht Music-Assistant-Player zu AirPlay-2-Lautsprechern: Multiroom vom iPhone, iPad und Mac, mit Steuerung und Lautstärke pro Raum aus Music Assistant und einstellbarer Latenz. AirPlay 1 geht auch."
   }
 }

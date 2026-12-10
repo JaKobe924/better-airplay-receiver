@@ -97,3 +97,20 @@ async def test_airplay_mode_options_store_their_values() -> None:
     entry = airplay_mode_config_entry()
     assert {option.value for option in entry.options} == {"airplay1", "airplay2"}
     assert entry.default_value in {option.value for option in entry.options}
+
+
+async def test_airplay2_pause_and_resume_items() -> None:
+    """AirPlay 2 clients pause/resume with 'paus'/'pres', handled like 'pfls'/'prsm'."""
+    import logging  # noqa: PLC0415
+
+    from music_assistant.providers.airplay1_receiver.metadata import (  # noqa: PLC0415
+        MetadataReader,
+    )
+
+    states: list[str] = []
+    reader = MetadataReader(
+        "/nonexistent", logging.getLogger(__name__), lambda m: states.append(m["play_state"])
+    )
+    for code in ("paus", "pres", "pfls", "prsm"):
+        await reader._process_metadata_item("ssnc", code, None)
+    assert states == ["flushed", "resumed", "flushed", "resumed"]

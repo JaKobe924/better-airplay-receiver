@@ -260,3 +260,94 @@ class DacpTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def dmap(tag: str, payload: bytes) -> bytes:
+    """Encode one DMAP item."""
+    return tag.encode() + len(payload).to_bytes(4, "big") + payload
+
+
+def speaker(speaker_id: int, volume: int, active: bool, name: str) -> bytes:
+    """Encode one speaker dictionary of a getspeakers reply."""
+    items = dmap("minm", name.encode()) + dmap("cmvo", volume.to_bytes(4, "big"))
+    items += dmap("msma", speaker_id.to_bytes(8, "big"))
+    if active:
+        items += dmap("caia", b"\x01")
+    return dmap("mdcl", items)
+
+
+class DacpVolumeTest(unittest.TestCase):
+    """Per-speaker volume at the sender (AirPlay 2 multi-room)."""
+
+    OWN = 0x72F891122688
+    OTHER = 0x112233445566
+
+    def test_parse_volume(self) -> None:
+        reply = dmap("cmgt", dmap("mstt", (200).to_bytes(4, "big")) + dmap("cmvo", b"\0\0\0\x3c"))
+        self.assertEqual(sps.parse_dacp_volume(reply), 60)
+        self.assertIsNone(sps.parse_dacp_volume(b"garbage"))
+        self.assertIsNone(sps.parse_dacp_volume(dmap("cmgt", b"")))
+
+    def test_parse_speakers(self) -> None:
+        reply = dmap(
+            "casp",
+            dmap("mstt", (200).to_bytes(4, "big"))
+            + speaker(self.OWN, 100, True, "Diele")
+            + speaker(self.OTHER, 50, False, "Küche"),
+        )
+        speakers = sps.parse_dacp_speakers(reply)
+        self.assertEqual(
+            speakers,
+            [
+                sps.DacpSpeaker(self.OWN, 100, True, "Diele"),
+                sps.DacpSpeaker(self.OTHER, 50, False, "Küche"),
+            ],
+        )
+        self.assertIsNone(sps.parse_dacp_speakers(dmap("cmgt", b"")))
+        # a truncated reply is no speaker list (the master volume is set instead)
+        self.assertIsNone(sps.parse_dacp_speakers(reply[:-3]))
+
+    def test_speaker_id_from_raop_name(self) -> None:
+        self.assertEqual(sps.speaker_id_from_raop_name("72F891122688@Diele"), self.OWN)
+        self.assertIsNone(sps.speaker_id_from_raop_name("Diele"))
+        self.assertIsNone(sps.speaker_id_from_raop_name("xyz@Diele"))
+
+    def test_single_speaker_sets_master(self) -> None:
+        speakers = [sps.DacpSpeaker(self.OWN, 100, True)]
+        self.assertEqual(
+            sps.dacp_speaker_volume_commands(30, 80, speakers, self.OWN),
+            [f"setproperty?include-speaker-id={self.OWN}&dmcp.volume=30"],
+        )
+
+    def test_unknown_speaker_falls_back_to_master(self) -> None:
+        speakers = [sps.DacpSpeaker(self.OTHER, 100, True)]
+        self.assertEqual(
+            sps.dacp_speaker_volume_commands(30, 80, speakers, self.OWN),
+            ["setproperty?dmcp.volume=30.000000"],
+        )
+
+    def test_group_louder_than_all_raises_master(self) -> None:
+        speakers = [sps.DacpSpeaker(self.OWN, 50, True), sps.DacpSpeaker(self.OTHER, 100, True)]
+        self.assertEqual(
+            sps.dacp_speaker_volume_commands(90, 60, speakers, self.OWN),
+            [f"setproperty?include-speaker-id={self.OWN}&dmcp.volume=90"],
+        )
+
+    def test_group_quieter_sets_relative_volume(self) -> None:
+        # master 60, the other speaker at 100% of it: ours goes to 30 = 50% of 60
+        speakers = [sps.DacpSpeaker(self.OWN, 100, True), sps.DacpSpeaker(self.OTHER, 100, True)]
+        self.assertEqual(
+            sps.dacp_speaker_volume_commands(30, 60, speakers, self.OWN),
+            [f"setproperty?speaker-id={self.OWN}&dmcp.volume=50"],
+        )
+
+    def test_group_lowers_master_to_loudest_other(self) -> None:
+        # master 80 (from our speaker), the other at 50% = 40: master drops to 40, ours 30/40
+        speakers = [sps.DacpSpeaker(self.OWN, 100, True), sps.DacpSpeaker(self.OTHER, 50, True)]
+        self.assertEqual(
+            sps.dacp_speaker_volume_commands(30, 80, speakers, self.OWN),
+            [
+                f"setproperty?include-speaker-id={self.OWN}&dmcp.volume=40",
+                f"setproperty?speaker-id={self.OWN}&dmcp.volume=75",
+            ],
+        )

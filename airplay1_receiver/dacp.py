@@ -19,8 +19,12 @@ from zeroconf.asyncio import AsyncServiceInfo
 from .shairport import (
     DACP_SERVICE_TYPE,
     dacp_service_name,
+    dacp_speaker_volume_commands,
     dacp_url,
+    dacp_volume_command,
     normalize_client_ip,
+    parse_dacp_speakers,
+    parse_dacp_volume,
 )
 
 if TYPE_CHECKING:
@@ -98,22 +102,55 @@ class DacpRemote:
         self._port = None
         return was_available
 
-    async def send(self, command: str) -> None:
+    async def send(self, command: str) -> bytes:
         """
-        Send a DACP command (e.g. "nextitem") to the sender.
+        Send a DACP command (e.g. "nextitem") to the sender and return its reply.
 
         :raises DacpError: When the sender can not be reached or refuses the command.
         """
         if not self.available:
             raise DacpError("The AirPlay sender offers no remote control for this session")
         try:
-            await self._send(command, await self._get_port())
+            return await self._send(command, await self._get_port())
         except DacpError:
             # the sender may have moved its DACP service to another port: resolve again once
             self._port = None
-            await self._send(command, await self._get_port())
+            return await self._send(command, await self._get_port())
 
-    async def _send(self, command: str, port: int) -> None:
+    async def set_volume(self, volume: int, speaker_id: int | None) -> None:
+        """
+        Set the volume of this receiver's speaker at the sender.
+
+        With several speakers in the sender's group (AirPlay 2 multi-room) only this
+        speaker's volume changes. When the sender has no speaker list (or the receiver's
+        speaker is not in it), the sender's volume is set as a whole.
+
+        :param volume: The new volume (0-100).
+        :param speaker_id: The receiver's DACP speaker id, if known.
+        :raises DacpError: When the sender can not be reached or refuses the command.
+        """
+        commands = [dacp_volume_command(volume)]
+        if speaker_id is not None:
+            try:
+                overall = parse_dacp_volume(await self.send("getproperty?properties=dmcp.volume"))
+                speakers = parse_dacp_speakers(await self.send("getspeakers"))
+            except DacpError as err:
+                self.logger.debug("No speaker list from the AirPlay sender: %s", err)
+            else:
+                if overall is not None and speakers is not None:
+                    self.logger.debug(
+                        "AirPlay sender volume %s, speakers: %s",
+                        overall,
+                        ", ".join(
+                            f"{s.name or s.speaker_id}{'*' if s.active else ''}={s.volume}%"
+                            for s in speakers
+                        ),
+                    )
+                    commands = dacp_speaker_volume_commands(volume, overall, speakers, speaker_id)
+        for command in commands:
+            await self.send(command)
+
+    async def _send(self, command: str, port: int) -> bytes:
         assert self.client_ip and self.active_remote
         url = dacp_url(self.client_ip, port, command)
         self.logger.debug("DACP request to %s: %s", self.sender_name or self.client_ip, url)
@@ -126,6 +163,7 @@ class DacpRemote:
                 if response.status >= 400:
                     msg = f"the AirPlay sender refused '{command}' (HTTP {response.status})"
                     raise DacpError(msg)
+                return await response.read()
         except (ClientError, TimeoutError, OSError) as err:
             msg = f"the AirPlay sender could not be reached: {err}"
             raise DacpError(msg) from err

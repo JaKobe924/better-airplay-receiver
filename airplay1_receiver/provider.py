@@ -97,12 +97,12 @@ from .shairport import (
     LatencySettings,
     airplay_receiver_ports,
     airplay_volume_from_percent,
-    dacp_volume_command,
     is_airplay2_mode,
     parse_player_latency_offsets,
     pipe_bytes_per_second,
     player_offset_for,
     render_shairport_config,
+    speaker_id_from_raop_name,
 )
 
 if TYPE_CHECKING:
@@ -122,6 +122,8 @@ AUDIO_PIPE_READER_TIMEOUT = 1.0
 FLUSH_PAUSE_DELAY = 2.0
 # seconds a volume the sender reports is taken as the echo of a volume we sent it
 VOLUME_ECHO_WINDOW = 3.0
+# seconds in which every volume the sender reports is taken as a step of the change we sent
+VOLUME_STEP_WINDOW = 1.5
 # NQPTP binds its ports right away: an exit within this many seconds is a failed start
 NQPTP_STARTUP_CHECK = 1.5
 # seconds before an NQPTP that exited while the plugin runs is started again
@@ -207,6 +209,8 @@ class _ReceiverDaemon:
     last_sender_volume: int | None = None
     last_volume_sent: int | None = None
     last_volume_sent_at: float = 0.0
+    # the receiver's speaker id at the sender (from its RAOP service name)
+    speaker_id: int | None = None
 
     def cover_art_path(self, img_hash: str) -> str:
         """
@@ -443,9 +447,12 @@ class AirPlay1ReceiverProvider(PluginProvider):
             return
         daemon.last_volume_sent = volume
         daemon.last_volume_sent_at = time.time()
+        if not self._remote_control_enabled or daemon.remote is None:
+            return
         try:
-            await self._send_remote_command(daemon, dacp_volume_command(volume))
-        except PlayerCommandFailed as err:
+            # only this receiver's speaker, not every speaker the sender plays on
+            await daemon.remote.set_volume(volume, daemon.speaker_id)
+        except DacpError as err:
             # a sender without a volume control must not make the player's volume fail
             self.logger.debug("Could not set the AirPlay sender's volume: %s", err)
 
@@ -1303,8 +1310,12 @@ class AirPlay1ReceiverProvider(PluginProvider):
             return
 
         if "mdns_service" in metadata:
+            service: MdnsService = metadata["mdns_service"]
+            if service.service_type == "_raop._tcp":
+                # the receiver's id in the sender's speaker list (for per-speaker volume)
+                daemon.speaker_id = speaker_id_from_raop_name(service.name)
             self.mass.create_task(
-                self._publish_mdns_service(daemon, daemon.shairport_proc, metadata["mdns_service"])
+                self._publish_mdns_service(daemon, daemon.shairport_proc, service)
             )
             return
 
@@ -1531,13 +1542,14 @@ class AirPlay1ReceiverProvider(PluginProvider):
         """
         previous_sender_volume = daemon.last_sender_volume
         daemon.last_sender_volume = volume
-        # the sender reporting back a volume we just sent it (give or take rounding)
-        if (
-            daemon.last_volume_sent is not None
-            and abs(volume - daemon.last_volume_sent) <= 1
-            and time.time() - daemon.last_volume_sent_at < VOLUME_ECHO_WINDOW
-        ):
-            return
+        # the sender reporting back a volume we just sent it (give or take rounding); in a
+        # speaker group it may first report the steps of the change (master, then speaker)
+        if daemon.last_volume_sent is not None:
+            since_sent = time.time() - daemon.last_volume_sent_at
+            if since_sent < VOLUME_STEP_WINDOW or (
+                abs(volume - daemon.last_volume_sent) <= 1 and since_sent < VOLUME_ECHO_WINDOW
+            ):
+                return
         if previous_sender_volume == volume:
             return
 

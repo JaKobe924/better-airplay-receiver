@@ -13,10 +13,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
 # the plugin version, shown in the log when it loads; keep in step with pyproject.toml
-PLUGIN_VERSION = "0.4.1"
+PLUGIN_VERSION = "0.5.0"
 
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
@@ -440,3 +440,142 @@ def dacp_volume_command(volume: float) -> str:
     """Return the DACP command that sets the sender's volume (0-100)."""
     volume = max(0.0, min(100.0, float(volume)))
     return f"setproperty?dmcp.volume={volume:.6f}"
+
+
+@dataclass(frozen=True)
+class DacpSpeaker:
+    """A speaker in a sender's speaker list (DACP getspeakers)."""
+
+    speaker_id: int
+    # volume relative to the sender's overall volume, in percent
+    volume: int
+    active: bool
+    name: str = ""
+
+
+def iter_dmap(data: bytes) -> Iterator[tuple[str, bytes]]:
+    """
+    Yield the (tag, payload) items of a DMAP buffer, one level deep.
+
+    :param data: DMAP data: items of a 4 character tag, a 4 byte big endian length and the
+        payload.
+    """
+    offset = 0
+    while offset + 8 <= len(data):
+        tag = data[offset : offset + 4].decode("latin-1")
+        length = int.from_bytes(data[offset + 4 : offset + 8], "big")
+        payload = data[offset + 8 : offset + 8 + length]
+        if len(payload) < length:
+            return  # truncated
+        yield tag, payload
+        offset += 8 + length
+
+
+def _dmap_container(data: bytes, tag: str) -> bytes | None:
+    """Return the payload of the top level container with the given tag, if any."""
+    for item_tag, payload in iter_dmap(data):
+        if item_tag == tag:
+            return payload
+    return None
+
+
+def parse_dacp_volume(data: bytes) -> int | None:
+    """
+    Return the overall volume (0-100) of a getproperty?properties=dmcp.volume reply.
+
+    :param data: The DMAP reply: a 'cmgt' container holding 'cmvo'.
+    """
+    if (container := _dmap_container(data, "cmgt")) is None:
+        return None
+    for tag, payload in iter_dmap(container):
+        if tag == "cmvo" and len(payload) >= 4:
+            return int.from_bytes(payload[:4], "big", signed=True)
+    return None
+
+
+def parse_dacp_speakers(data: bytes) -> list[DacpSpeaker] | None:
+    """
+    Return the speakers of a getspeakers reply.
+
+    :param data: The DMAP reply: a 'casp' container of 'mdcl' dictionaries with the
+        speaker's name ('minm'), relative volume ('cmvo'), id ('msma') and, if it plays,
+        'caia'.
+    """
+    if (container := _dmap_container(data, "casp")) is None:
+        return None
+    speakers = []
+    for tag, payload in iter_dmap(container):
+        if tag != "mdcl":
+            continue
+        speaker_id, volume, active, name = 0, 0, False, ""
+        for item_tag, value in iter_dmap(payload):
+            if item_tag == "msma" and len(value) >= 8:
+                speaker_id = int.from_bytes(value[:8], "big")
+            elif item_tag == "cmvo" and len(value) >= 4:
+                volume = int.from_bytes(value[:4], "big", signed=True)
+            elif item_tag == "caia":
+                active = True
+            elif item_tag == "minm":
+                name = value.decode("utf-8", "replace")
+        speakers.append(DacpSpeaker(speaker_id, volume, active, name))
+    return speakers
+
+
+def speaker_id_from_raop_name(name: str) -> int | None:
+    """
+    Return a receiver's DACP speaker id from its RAOP service name.
+
+    :param name: The _raop._tcp instance name, "<hex device id>@<name>".
+    """
+    prefix, at, _ = name.partition("@")
+    if not at or not re.fullmatch(r"[0-9A-Fa-f]{1,16}", prefix):
+        return None
+    return int(prefix, 16)
+
+
+def dacp_speaker_volume_commands(
+    volume: float, overall: int, speakers: list[DacpSpeaker], speaker_id: int
+) -> list[str]:
+    """
+    Return the DACP commands that set one speaker's volume in a sender's speaker group.
+
+    With several speakers (AirPlay 2 multi-room, or iTunes with several speakers) the
+    sender's volume is the master of all of them, each speaker has a volume relative to it.
+    This follows shairport-sync's dacp_set_integer_percent_volume: raise the master when
+    the speaker gets louder than all others, otherwise set the speaker relative to it.
+    Without the speaker in the list, the sender's volume is set as a whole.
+
+    :param volume: The speaker's new volume (0-100).
+    :param overall: The sender's current overall volume (0-100).
+    :param speakers: The sender's speakers.
+    :param speaker_id: The id of the speaker to set.
+    """
+    volume = max(0, min(100, round(volume)))
+    if not any(speaker.speaker_id == speaker_id for speaker in speakers):
+        return [dacp_volume_command(volume)]
+
+    def include(value: int) -> str:
+        return f"setproperty?include-speaker-id={speaker_id}&dmcp.volume={value}"
+
+    active = sum(1 for speaker in speakers if speaker.active)
+    if active <= 1 or volume >= overall:
+        return [include(volume)]
+    highest_other = max(
+        (
+            speaker.volume
+            for speaker in speakers
+            if speaker.speaker_id != speaker_id and speaker.active
+        ),
+        default=0,
+    )
+    highest_other = (highest_other * overall + 50) // 100
+    if highest_other <= volume:
+        return [include(volume)]
+    commands = []
+    if overall > highest_other:
+        # the master becomes the loudest other speaker's volume
+        commands.append(include(highest_other))
+    if highest_other:
+        relative = (volume * 100 + highest_other // 2) // highest_other
+        commands.append(f"setproperty?speaker-id={speaker_id}&dmcp.volume={relative}")
+    return commands

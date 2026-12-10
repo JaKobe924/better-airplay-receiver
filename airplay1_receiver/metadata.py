@@ -306,13 +306,14 @@ class MetadataReader:
                 self.on_metadata({"play_state": "stopped"})
             return
 
-        # A flush stops the audio: the client paused, or it seeks and resumes right away
-        if item_type == "ssnc" and code == "pfls":
+        # A flush stops the audio: the client paused, or it seeks and resumes right away.
+        # AirPlay 2 clients pause and resume by setting the play rate ('paus'/'pres').
+        if item_type == "ssnc" and code in ("pfls", "paus"):
             if self.on_metadata:
                 self.on_metadata({"play_state": "flushed"})
             return
 
-        if item_type == "ssnc" and code == "prsm":
+        if item_type == "ssnc" and code in ("prsm", "pres"):
             if self.on_metadata:
                 self.on_metadata({"play_state": "resumed"})
             return

@@ -67,6 +67,7 @@ from music_assistant_models.streamdetails import StreamDetails, StreamMetadata
 from zeroconf import Error as ZeroconfError
 from zeroconf.asyncio import AsyncServiceInfo
 
+from .compat import get_source_session, refresh_source, update_source_metadata
 from .dacp import DacpError, DacpRemote
 from .helpers import get_shairport_sync_binary
 from .metadata import MdnsService, MetadataReader
@@ -386,7 +387,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
 
         :raises PlayerCommandFailed: When remote control is off or the sender can't be reached.
         """
-        if not self.get_config_value(CONF_REMOTE_CONTROL) or daemon.remote is None:
+        if not self._remote_control_enabled or daemon.remote is None:
             raise PlayerCommandFailed("Remote control of AirPlay senders is switched off")
         try:
             await daemon.remote.send(command)
@@ -394,11 +395,21 @@ class AirPlay1ReceiverProvider(PluginProvider):
             self.logger.warning("AirPlay remote control (%s) failed: %s", command, err)
             raise PlayerCommandFailed(f"AirPlay remote control failed: {err}") from err
 
+    def _push_source_to_session(self, daemon: _ReceiverDaemon, player_id: str) -> None:
+        """Hand the current source object (with its controls) to a player's session."""
+        if self._daemons.get(daemon.player_id) is daemon:
+            refresh_source(self.mass, player_id, daemon.audio_source)
+
+    @property
+    def _remote_control_enabled(self) -> bool:
+        """Return whether remote control of the senders is on (also when never saved)."""
+        return self.get_config_value(CONF_REMOTE_CONTROL) is not False
+
     def _volume_sync_enabled(self, daemon: _ReceiverDaemon) -> bool:
         """Return whether player volume changes go back to the sender of a receiver."""
         return bool(
-            self.get_config_value(CONF_REMOTE_CONTROL)
-            and self.get_config_value(CONF_SYNC_VOLUME_TO_SENDER)
+            self._remote_control_enabled
+            and self.get_config_value(CONF_SYNC_VOLUME_TO_SENDER) is not False
             and daemon.remote is not None
             and daemon.remote.available
             and daemon.client_active
@@ -413,7 +424,14 @@ class AirPlay1ReceiverProvider(PluginProvider):
         """
         if daemon.remote is None:
             return
-        daemon.remote.update(**values)
+        if daemon.remote.update(**values) and daemon.remote.available:
+            self.logger.info(
+                "AirPlay sender %s (%s) on '%s' offers remote control (DACP-ID %s)",
+                daemon.remote.sender_name or "?",
+                daemon.remote.client_ip,
+                daemon.airplay_name,
+                daemon.remote.dacp_id,
+            )
         if "sender_name" in values:
             daemon.stream_metadata.description = f"AirPlay: {daemon.remote.sender_name}"
         self._refresh_source_caps(daemon)
@@ -422,7 +440,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
         """Advertise the controls of a receiver's source that work right now."""
         controllable = bool(
             daemon.client_active
-            and self.get_config_value(CONF_REMOTE_CONTROL)
+            and self._remote_control_enabled
             and daemon.remote is not None
             and daemon.remote.available
         )
@@ -440,8 +458,19 @@ class AirPlay1ReceiverProvider(PluginProvider):
             can_play_pause=controllable,
             can_next_previous=controllable,
         )
+        self.logger.debug(
+            "AirPlay receiver '%s': controls %s (client active: %s, remote: %s)",
+            daemon.airplay_name,
+            "enabled" if controllable else "disabled",
+            daemon.client_active,
+            bool(daemon.remote and daemon.remote.available),
+        )
         # the standing source entry feeds the connected player's cached source list
         self.mass.players.trigger_player_update(daemon.player_id)
+        # the controls a playing player shows come from the source object its session
+        # holds: hand it the rebuilt one
+        for player_id in {daemon.in_use_by_player, daemon.active_player_id} - {None}:
+            refresh_source(self.mass, player_id, daemon.audio_source)
         if became_controllable and self._volume_sync_enabled(daemon):
             # start the sender's volume slider at the player's volume
             player = self.mass.players.get_player(daemon.player_id)
@@ -502,6 +531,8 @@ class AirPlay1ReceiverProvider(PluginProvider):
         # Update the active player
         daemon.active_player_id = active_player_id
         self.logger.debug("Active player set to: %s", active_player_id)
+        # the session may have been created with an older copy of the source (controls)
+        self.mass.call_later(0.5, self._push_source_to_session, daemon, owner_player_id)
 
     async def on_source_unselected(
         self, source_id: str, owner_player_id: str, stream_session_id: str
@@ -1100,9 +1131,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
         Called when playback ends to reset the receiver's session state.
         """
         prev_player_id = daemon.active_player_id
-        source_session = (
-            self.mass.players.audio_sources.get(prev_player_id) if prev_player_id else None
-        )
+        source_session = get_source_session(self.mass, prev_player_id) if prev_player_id else None
         daemon.active_player_id = None
         daemon.in_use_by_player = None
         daemon.active_session_id = None
@@ -1168,7 +1197,8 @@ class AirPlay1ReceiverProvider(PluginProvider):
 
         # Push the metadata update through to the active queue item's streamdetails
         if daemon.in_use_by_player:
-            self.mass.players.audio_sources.update_metadata(
+            update_source_metadata(
+                self.mass,
                 daemon.in_use_by_player,
                 daemon.player_id,
                 self.instance_id,

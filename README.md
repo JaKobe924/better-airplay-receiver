@@ -99,10 +99,18 @@ Sender streamt, der Fernsteuerung anbietet. Die Musik-App auf iPhone/iPad/Mac un
 das. Manche Drittanbieter-Apps und Systemtöne können es nicht, dann bleiben die Knöpfe
 ausgeblendet. Spulen bietet AirPlay 1 über DACP nicht zuverlässig an.
 
+**Fehlersuche:** Sobald ein Sender Fernsteuerung anbietet, steht im Log von Music Assistant
+`AirPlay sender … offers remote control (DACP-ID …)`. Fehlt diese Zeile, liefert der Sender
+keine DACP-Daten. Schlägt ein Befehl fehl, steht dort `AirPlay remote control (…) failed`
+mit dem Grund. Bei Log-Stufe „debug“ zeigt `controls enabled/disabled`, wann die Knöpfe
+freigegeben werden.
+
 ## Voraussetzungen
 
-- Music Assistant Server, aktuelle Version (getestet gegen `music-assistant/server` @ `d3d40b6`,
-  Python 3.14 / `music-assistant-models` 1.1.262).
+- Music Assistant Server **2.11** (Home-Assistant-Add-on „Music Assistant (BETA)“, z. B.
+  2.11.0rc5) oder neuer (Entwicklungsstand `dev` @ `d3d40b6`). Die API für Audioquellen hat
+  sich zwischen diesen Versionen geändert; `compat.py` nutzt jeweils die passende. Die
+  stabile Version 2.10 wird nicht unterstützt.
 - shairport-sync **5.6.3 oder neuer**, als **klassischer AirPlay-Build** (nicht AirPlay 2) mit
   Pipe-Backend und Metadaten. Das Docker-Image und das Home-Assistant-Add-on von Music Assistant
   bringen diesen Build schon mit, weil das eingebaute Plugin ihn ebenfalls braucht. Für andere
@@ -190,6 +198,7 @@ airplay1_receiver/            ← der Provider (Ordnername = Domain)
 │                             Config-Rendering, Ports, Versionsprüfung (unit-getestet)
 ├── metadata.py               Parser für die Metadaten-Pipe von shairport-sync
 ├── dacp.py                   Fernsteuerung des Senders (DACP über HTTP, Port per mDNS)
+├── compat.py                 passt Aufrufe an die API der laufenden MA-Version an
 ├── helpers.py                findet und prüft das shairport-sync-Binary
 ├── strings.json              GUI-Texte (Englisch)
 ├── translations/de.json      GUI-Texte (Deutsch)

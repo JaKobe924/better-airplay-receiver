@@ -39,7 +39,7 @@ from music_assistant.helpers.util import (
 )
 from music_assistant.models.media_capabilities import SourceControlValue
 from music_assistant.models.plugin import PluginProvider
-from music_assistant_models.config_entries import ConfigEntry
+from music_assistant_models.config_entries import ConfigEntry, ConfigValueOption
 from music_assistant_models.enums import (
     ConfigEntryType,
     ContentType,
@@ -55,6 +55,7 @@ from music_assistant_models.errors import (
     MediaNotFoundError,
     PlayerCommandFailed,
     PlayerUnavailableError,
+    SetupFailedError,
     UnsupportedFeaturedException,
 )
 from music_assistant_models.media_items import (
@@ -69,12 +70,16 @@ from zeroconf.asyncio import AsyncServiceInfo
 
 from .compat import get_source_session, refresh_source, update_source_metadata
 from .dacp import DacpError, DacpRemote
-from .helpers import get_shairport_sync_binary
+from .helpers import get_airplay2_binaries, get_shairport_sync_binary
 from .metadata import MdnsService, MetadataReader
 from .shairport import (
     ACTIVE_STATE_TIMEOUT_MAX_S,
     ACTIVE_STATE_TIMEOUT_MIN_S,
+    AIRPLAY2_PIPE_RATE,
+    AIRPLAY_MODE_1,
+    AIRPLAY_MODE_2,
     CONF_ACTIVE_STATE_TIMEOUT,
+    CONF_AIRPLAY_MODE,
     CONF_FIXED_LATENCY,
     CONF_LATENCY_OFFSET,
     CONF_PLAYER_LATENCY_OFFSETS,
@@ -82,6 +87,7 @@ from .shairport import (
     CONF_SYNC_VOLUME_TO_SENDER,
     DACP_COMMANDS,
     DEFAULT_ACTIVE_STATE_TIMEOUT_S,
+    DEFAULT_AIRPLAY_MODE,
     DEFAULT_LATENCY_OFFSET_MS,
     FIXED_LATENCY_MAX_MS,
     LATENCY_OFFSET_MAX_MS,
@@ -92,6 +98,7 @@ from .shairport import (
     airplay_volume_from_percent,
     dacp_volume_command,
     parse_player_latency_offsets,
+    pipe_bytes_per_second,
     player_offset_for,
     render_shairport_config,
 )
@@ -113,6 +120,10 @@ AUDIO_PIPE_READER_TIMEOUT = 1.0
 FLUSH_PAUSE_DELAY = 2.0
 # seconds a volume the sender reports is taken as the echo of a volume we sent it
 VOLUME_ECHO_WINDOW = 3.0
+# NQPTP binds its ports right away: an exit within this many seconds is a failed start
+NQPTP_STARTUP_CHECK = 1.5
+# seconds before an NQPTP that exited while the plugin runs is started again
+NQPTP_RESTART_DELAY = 5.0
 
 
 @dataclass
@@ -165,8 +176,9 @@ class _ReceiverDaemon:
     # the player a failed playback start waits for, until it can play
     waiting_player_id: str | None = None
     unsubscribe_waiting: Callable[[], None] | None = None
-    # the mDNS service published on behalf of the running shairport-sync process
-    mdns_info: AsyncServiceInfo | None = None
+    # the mDNS services published on behalf of the running shairport-sync process, by
+    # service type (classic AirPlay hands over _raop, AirPlay 2 also _airplay)
+    mdns_infos: dict[str, AsyncServiceInfo] = field(default_factory=dict)
     mdns_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # remote control (DACP) of the AirPlay sender; created with the receiver
     remote: DacpRemote | None = None
@@ -198,6 +210,11 @@ class AirPlay1ReceiverProvider(PluginProvider):
         """Initialize MusicProvider."""
         super().__init__(mass, manifest, config, SUPPORTED_FEATURES)
         self._shairport_bin: str | None = None
+        # AirPlay 2 receivers need the NQPTP timing daemon, one for all of them
+        self._airplay2 = self.get_config_value(CONF_AIRPLAY_MODE) == AIRPLAY_MODE_2
+        self._nqptp_bin: str | None = None
+        self._nqptp_proc: AsyncProcess | None = None
+        self._nqptp_task: asyncio.Task[None] | None = None
         self._daemons: dict[str, _ReceiverDaemon] = {}
         # players whose daemon gave up permanently; skipped by reconcile until the
         # player comes back or the provider reloads
@@ -228,13 +245,24 @@ class AirPlay1ReceiverProvider(PluginProvider):
         # _decoded_audio_format is what shairport-sync actually pipes into MA
         # after decoding the ALAC stream; the streams controller hands this to
         # ffmpeg as the input format so it can read the FIFO correctly.
-        self._decoded_audio_format = AudioFormat(
-            content_type=ContentType.PCM_S16LE,
-            codec_type=ContentType.PCM_S16LE,
-            sample_rate=44100,
-            bit_depth=16,
-            channels=2,
-        )
+        # an AirPlay 2 build transcodes every stream (ALAC or AAC, 44.1 or 48 kHz) to the
+        # 48 kHz 32-bit PCM its pipe is configured for
+        if self._airplay2:
+            self._decoded_audio_format = AudioFormat(
+                content_type=ContentType.PCM_S32LE,
+                codec_type=ContentType.PCM_S32LE,
+                sample_rate=AIRPLAY2_PIPE_RATE,
+                bit_depth=32,
+                channels=2,
+            )
+        else:
+            self._decoded_audio_format = AudioFormat(
+                content_type=ContentType.PCM_S16LE,
+                codec_type=ContentType.PCM_S16LE,
+                sample_rate=44100,
+                bit_depth=16,
+                channels=2,
+            )
 
     @property
     def airplay_ports(self) -> set[int]:
@@ -248,14 +276,29 @@ class AirPlay1ReceiverProvider(PluginProvider):
                 self.mass, cast("list[str]", self.get_config_value(CONF_CONNECTED_PLAYERS) or [])
             ),
             create_publish_name_template_entry(self.get_config_value(CONF_PUBLISH_NAME_TEMPLATE)),
+            airplay_mode_config_entry(),
             *latency_config_entries(),
         )
 
     async def handle_async_init(self) -> None:
         """Handle async initialization of the provider."""
-        self._shairport_bin = await get_shairport_sync_binary()
+        if self._airplay2:
+            try:
+                binaries = await get_airplay2_binaries(self.mass, self.logger)
+                self._shairport_bin = await get_shairport_sync_binary(
+                    airplay2=True, binary=binaries.shairport_sync
+                )
+            except RuntimeError as err:
+                raise SetupFailedError(str(err)) from err
+            self._nqptp_bin = binaries.nqptp
+            await self._start_nqptp()
+        else:
+            self._shairport_bin = await get_shairport_sync_binary()
         self.logger.info(
-            "AirPlay 1 Receiver %s loaded (shairport-sync: %s)", PLUGIN_VERSION, self._shairport_bin
+            "AirPlay Receiver %s loaded in %s mode (shairport-sync: %s)",
+            PLUGIN_VERSION,
+            "AirPlay 2" if self._airplay2 else "AirPlay 1",
+            self._shairport_bin,
         )
 
     async def loaded_in_mass(self) -> None:
@@ -282,6 +325,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
             # drop the standing source entries from the players' cached source lists
             for daemon in daemons:
                 self.mass.players.trigger_player_update(daemon.player_id)
+        await self._stop_nqptp()
 
     async def get_audio_sources(self) -> list[AudioSource]:
         """Return the AudioSources this plugin currently exposes."""
@@ -727,7 +771,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
             player_offset_ms=player_offset,
         )
         for warning in latency.warnings if log_warnings else ():
-            self.logger.warning("AirPlay 1 receiver for player %s: %s", player_id, warning)
+            self.logger.warning("AirPlay receiver for player %s: %s", player_id, warning)
         return latency
 
     def _start_receiver(self, player_id: str, player: Player, airplay_name: str) -> None:
@@ -870,7 +914,8 @@ class AirPlay1ReceiverProvider(PluginProvider):
         """Run a receiver's shairport-sync daemon in a background task."""
         assert self._shairport_bin
         self.logger.info(
-            "Starting AirPlay 1 receiver '%s' on port %s (latency: %s)",
+            "Starting %s receiver '%s' on port %s (latency: %s)",
+            "AirPlay 2" if self._airplay2 else "AirPlay 1",
             daemon.airplay_name,
             daemon.port,
             daemon.latency.describe(),
@@ -1026,6 +1071,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
             default_volume=airplay_volume_from_percent(player_volume),
             latency=daemon.latency,
             active_state_timeout=self.get_config_value(CONF_ACTIVE_STATE_TIMEOUT),
+            airplay2=self._airplay2,
         )
 
         # Write config file
@@ -1073,7 +1119,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
                     # answer for its host name, with addresses senders may not reach
                     server=f"ma-airplay1-receiver-{self.mass.server_id[:8]}.local.",
                 )
-                if daemon.mdns_info is None:
+                if service_type not in daemon.mdns_infos:
                     # no probing: the name derives from this host's MAC address, and a
                     # restart would otherwise trip over the previous process's goodbye
                     announcing = await aiozc.async_register_service(
@@ -1081,7 +1127,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
                     )
                 else:
                     announcing = await aiozc.async_update_service(info)
-                daemon.mdns_info = info
+                daemon.mdns_infos[service_type] = info
                 # hold the lock until the announcements are out: one sent after a later
                 # goodbye would bring the withdrawn service back in the senders' caches
                 await announcing
@@ -1093,18 +1139,80 @@ class AirPlay1ReceiverProvider(PluginProvider):
                 )
 
     async def _unpublish_mdns_service(self, daemon: _ReceiverDaemon) -> None:
-        """Withdraw the mDNS service published for a receiver, if any."""
+        """Withdraw the mDNS services published for a receiver, if any."""
         async with daemon.mdns_lock:
-            if daemon.mdns_info is None:
-                return
-            info, daemon.mdns_info = daemon.mdns_info, None
-            try:
-                # wait for the goodbyes, so a receiver started right after (e.g. on a reload)
-                # announces its service after them
-                await (await self.mass.discovery.aiozc.async_unregister_service(info))
-            except (ZeroconfError, OSError) as err:
-                # e.g. zeroconf already closed at shutdown
-                self.logger.debug("Unable to withdraw mDNS service %s: %s", info.name, err)
+            infos = list(daemon.mdns_infos.values())
+            daemon.mdns_infos.clear()
+            for info in infos:
+                try:
+                    # wait for the goodbyes, so a receiver started right after (e.g. on a
+                    # reload) announces its services after them
+                    await (await self.mass.discovery.aiozc.async_unregister_service(info))
+                except (ZeroconfError, OSError) as err:
+                    # e.g. zeroconf already closed at shutdown
+                    self.logger.debug("Unable to withdraw mDNS service %s: %s", info.name, err)
+
+    async def _start_nqptp(self) -> None:
+        """
+        Start the NQPTP timing daemon the AirPlay 2 receivers share.
+
+        :raises SetupFailedError: When NQPTP exits right away, typically because UDP
+            ports 319/320 are taken.
+        """
+        assert self._nqptp_bin
+        proc = AsyncProcess([self._nqptp_bin], stderr=True, name="nqptp")
+        await proc.start()
+        lines: list[str] = []
+
+        async def _read() -> None:
+            async for line in proc.iter_stderr():
+                if line := line.strip():
+                    lines.append(line)
+                    self.logger.log(VERBOSE_LOG_LEVEL, "[nqptp] %s", line)
+
+        reader = self.mass.create_task(_read())
+        # nqptp binds its ports at once: an exit within this time is a failed start
+        with suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), NQPTP_STARTUP_CHECK)
+        if proc.returncode is not None:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(reader, 2)
+            await proc.close()
+            detail = lines[-1] if lines else f"exit code {proc.returncode}"
+            msg = (
+                f"NQPTP, the timing service of AirPlay 2, could not start: {detail}. It needs "
+                "UDP ports 319 and 320 for itself: disable Music Assistant's AirPlay player "
+                "provider (it uses these ports to stream to AirPlay 2 speakers) or stop any "
+                "other AirPlay 2 receiver on this host, or switch this plugin to AirPlay 1."
+            )
+            raise SetupFailedError(msg)
+        self._nqptp_proc = proc
+        self._nqptp_task = self.mass.create_task(self._watch_nqptp(proc, reader))
+        self.logger.debug("NQPTP started")
+
+    async def _watch_nqptp(self, proc: AsyncProcess, reader: asyncio.Task[None]) -> None:
+        """Restart NQPTP when it exits while the plugin runs."""
+        await reader
+        returncode = await proc.wait()
+        if self._unload_called or proc is not self._nqptp_proc:
+            return
+        self.logger.warning("NQPTP exited (code %s), restarting it", returncode)
+        await asyncio.sleep(NQPTP_RESTART_DELAY)
+        if self._unload_called:
+            return
+        try:
+            await self._start_nqptp()
+        except SetupFailedError as err:
+            self.logger.error("%s", err)
+
+    async def _stop_nqptp(self) -> None:
+        """Stop the NQPTP timing daemon, if it runs."""
+        proc, self._nqptp_proc = self._nqptp_proc, None
+        task, self._nqptp_task = self._nqptp_task, None
+        if task is not None:
+            task.cancel()
+        if proc is not None:
+            await proc.close()
 
     async def _write_silence_to_unblock_stream(self, daemon: _ReceiverDaemon) -> None:
         """
@@ -1115,12 +1223,11 @@ class AirPlay1ReceiverProvider(PluginProvider):
         outer consumer make forward progress so the queue's cmd_stop can
         close the stream cleanly.
 
-        We write enough silence to ensure ffmpeg outputs at least one chunk.
-        PCM_S16LE format: 2 bytes per sample, 2 channels, 44100 Hz
-        Writing 1 second of silence = 44100 * 2 * 2 = 176400 bytes
+        We write enough silence to ensure ffmpeg outputs at least one chunk:
+        one second of the pipe's PCM format.
         """
         self.logger.debug("Writing silence to audio pipe to unblock stream")
-        silence = b"\x00" * 176400  # 1 second of silence in PCM_S16LE stereo 44.1kHz
+        silence = b"\x00" * pipe_bytes_per_second(self._airplay2)
         # the consumer reopens the pipe shortly after shairport-sync drops it, so the
         # nudge waits for it to come back instead of landing in that gap
         if not await daemon.audio_pipe.wait_for_reader(AUDIO_PIPE_READER_TIMEOUT):
@@ -1494,6 +1601,20 @@ class AirPlay1ReceiverProvider(PluginProvider):
                     remotely_accessible=False,
                 )
                 daemon.stream_metadata.image_url = self.mass.metadata.get_image_url(image)
+
+
+def airplay_mode_config_entry() -> ConfigEntry:
+    """Return the AirPlay version config entry (labels in strings.json)."""
+    return ConfigEntry(
+        key=CONF_AIRPLAY_MODE,
+        type=ConfigEntryType.STRING,
+        required=False,
+        default_value=DEFAULT_AIRPLAY_MODE,
+        options=[
+            ConfigValueOption("AirPlay 1 (classic)", AIRPLAY_MODE_1),
+            ConfigValueOption("AirPlay 2 (multi-room)", AIRPLAY_MODE_2),
+        ],
+    )
 
 
 def latency_config_entries() -> tuple[ConfigEntry, ...]:

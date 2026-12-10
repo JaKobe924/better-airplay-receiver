@@ -9,7 +9,10 @@ Needs a Music Assistant server checkout installed in the active virtual environm
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
+
+import pytest
 
 if TYPE_CHECKING:
     from music_assistant.mass import MusicAssistant
@@ -37,3 +40,19 @@ async def test_latency_config_entries() -> None:
         "remote_control",
         "sync_volume_to_sender",
     } <= keys
+
+
+@pytest.mark.skipif(
+    not os.environ.get("MA_AIRPLAY2_BUNDLE"), reason="needs an AirPlay 2 bundle (MA_AIRPLAY2_BUNDLE)"
+)
+async def test_airplay2_mode_starts_nqptp(mass: MusicAssistant) -> None:
+    """In AirPlay 2 mode the plugin loads the AirPlay 2 build and runs NQPTP."""
+    config = await mass.config.save_provider_config(DOMAIN, {"airplay_mode": "airplay2"})
+    provider = mass.get_provider(config.instance_id)
+    assert provider is not None, "the plugin did not load"
+    assert provider._airplay2
+    assert provider._nqptp_proc is not None
+    assert provider._nqptp_proc.returncode is None
+    assert provider._decoded_audio_format.sample_rate == 48000
+    await mass.unload_provider(config.instance_id)
+    assert provider._nqptp_proc is None

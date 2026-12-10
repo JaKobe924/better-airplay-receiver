@@ -8,6 +8,14 @@
       "label": "Angegebener Gerätename",
       "description": "Wie jeder Empfänger in der AirPlay-Geräteliste heißt, abgeleitet vom Namen des verbundenen Players."
     },
+    "airplay_mode": {
+      "label": "AirPlay-Version",
+      "description": "AirPlay 1 funktioniert überall und braucht nichts zusätzlich. Mit AirPlay 2 kann das iPhone mehrere Räume gleichzeitig wählen (auch zusammen mit anderen AirPlay-2-Lautsprechern), und die Empfänger erscheinen in der Home-App. Für AirPlay 2 lädt das Plugin einmalig shairport-sync (AirPlay 2) und NQPTP herunter (ca. 50 MB, nur 64-Bit-Systeme). NQPTP braucht die UDP-Ports 319/320: Der AirPlay-Player-Provider von Music Assistant nutzt sie ebenfalls, deaktiviere ihn, wenn du nicht an AirPlay-Lautsprecher streamst. Speichern startet die Empfänger neu.",
+      "options": {
+        "airplay1": "AirPlay 1 (klassisch)",
+        "airplay2": "AirPlay 2 (Multiroom)"
+      }
+    },
     "latency_offset_ms": {
       "label": "Latenz-Offset (ms)",
       "description": "Wird zur Latenz addiert, die der AirPlay-Sender vorgibt (bei klassischem AirPlay etwa 2000 ms). Negative Werte geben das Audio früher an Music Assistant weiter und gleichen so die Verzögerung von Music Assistant und den Lautsprechern aus, z. B. damit der Ton synchron zum Video auf dem sendenden Gerät bleibt. Positive Werte verzögern den Ton. Bereich -1900 bis 2000 ms. Beim Speichern werden die Empfänger neu gestartet."

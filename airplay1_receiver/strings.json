@@ -2,11 +2,19 @@
   "config_entries": {
     "connected_players": {
       "label": "[%key:common::config_entries::connected_players::label%]",
-      "description": "The Music Assistant players to expose via AirPlay 1. Every selected player is advertised as its own AirPlay receiver; audio streamed to it plays on that player. Leave empty to keep the receiver idle."
+      "description": "The Music Assistant players to expose via AirPlay. Every selected player is advertised as its own AirPlay receiver; audio streamed to it plays on that player. Leave empty to keep the receiver idle."
     },
     "publish_name_template": {
       "label": "[%key:common::config_entries::publish_name_template::label%]",
       "description": "How each receiver shown in the AirPlay device list is named, based on the connected player's name."
+    },
+    "airplay_mode": {
+      "label": "AirPlay version",
+      "description": "AirPlay 1 works everywhere and needs nothing extra. AirPlay 2 lets the iPhone pick several rooms at once (also together with other AirPlay 2 speakers) and appear in the Home app. For AirPlay 2 the plugin downloads shairport-sync (AirPlay 2) and NQPTP once (about 50 MB, 64-bit systems only). NQPTP needs UDP ports 319/320: Music Assistant's AirPlay player provider uses them too, so disable it if you do not stream to AirPlay speakers. Saving restarts the receivers.",
+      "options": {
+        "airplay1": "AirPlay 1 (classic)",
+        "airplay2": "AirPlay 2 (multi-room)"
+      }
     },
     "latency_offset_ms": {
       "label": "Latency offset (ms)",

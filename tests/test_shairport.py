@@ -177,6 +177,47 @@ class MiscTest(unittest.TestCase):
         self.assertFalse(sps.is_supported_version("5.6.3-OpenSSL-alsa-metadata"))
         self.assertFalse(sps.is_supported_version("nonsense"))
 
+    def test_airplay2_versions(self) -> None:
+        ap2 = "5.6.3-AirPlay2-smi11-OpenSSL-stdout-pipe-metadata-sysconfdir:/etc"
+        self.assertTrue(sps.is_supported_version(ap2, airplay2=True))
+        self.assertFalse(sps.is_supported_version(ap2))
+        self.assertFalse(sps.is_supported_version("5.6.3-OpenSSL-pipe-metadata", airplay2=True))
+        self.assertFalse(sps.is_supported_version("5.6.3-AirPlay2-OpenSSL-metadata", airplay2=True))
+
+
+class AirPlay2Test(unittest.TestCase):
+    """AirPlay 2 mode: bundle, pipe format."""
+
+    def test_bundle_arch(self) -> None:
+        self.assertEqual(sps.airplay2_bundle_arch("x86_64"), "x86_64")
+        self.assertEqual(sps.airplay2_bundle_arch("AMD64"), "x86_64")
+        self.assertEqual(sps.airplay2_bundle_arch("aarch64"), "aarch64")
+        self.assertEqual(sps.airplay2_bundle_arch("arm64"), "aarch64")
+        self.assertIsNone(sps.airplay2_bundle_arch("armv7l"))
+
+    def test_bundle_url(self) -> None:
+        url = sps.airplay2_bundle_url("aarch64", release="airplay2-v9")
+        self.assertTrue(url.endswith("/releases/download/airplay2-v9/ma-airplay2-aarch64.tar.gz"))
+
+    def test_pinned_checksums(self) -> None:
+        for arch, digest in sps.AIRPLAY2_BUNDLE_SHA256.items():
+            self.assertIn(arch, set(sps.AIRPLAY2_BUNDLE_ARCHES.values()))
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_pipe_bytes(self) -> None:
+        self.assertEqual(sps.pipe_bytes_per_second(False), 176400)
+        self.assertEqual(sps.pipe_bytes_per_second(True), 384000)
+
+    def test_pipe_format_in_config(self) -> None:
+        latency = sps.LatencySettings.from_values()
+        classic = render(latency)
+        self.assertNotIn("output_format", classic)
+        self.assertNotIn("{PIPE_FORMAT_BLOCK}", classic)
+        ap2 = render(latency, airplay2=True)
+        self.assertIn('output_format = "S32_LE";', ap2)
+        self.assertIn("output_rate = 48000;", ap2)
+        self.assertNotIn("{PIPE_FORMAT_BLOCK}", ap2)
+
 
 class DacpTest(unittest.TestCase):
     """Helpers of the remote control of the sender."""

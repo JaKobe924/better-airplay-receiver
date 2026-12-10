@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
 # the plugin version, shown in the log when it loads; keep in step with pyproject.toml
-PLUGIN_VERSION = "0.3.0"
+PLUGIN_VERSION = "0.4.0"
 
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
@@ -28,6 +28,28 @@ CONF_ACTIVE_STATE_TIMEOUT = "active_state_timeout"
 # remote control of the sender (DACP): play/pause, next/previous, volume
 CONF_REMOTE_CONTROL = "remote_control"
 CONF_SYNC_VOLUME_TO_SENDER = "sync_volume_to_sender"
+CONF_AIRPLAY_MODE = "airplay_mode"
+
+AIRPLAY_MODE_1 = "airplay1"
+AIRPLAY_MODE_2 = "airplay2"
+DEFAULT_AIRPLAY_MODE = AIRPLAY_MODE_1
+
+# The AirPlay 2 bundle (shairport-sync built for AirPlay 2 plus NQPTP, with their
+# libraries), built by .github/workflows/airplay2-bundle.yml and downloaded once into
+# Music Assistant's data folder. The checksums pin the exact release files.
+AIRPLAY2_BUNDLE_RELEASE = "airplay2-v1"
+AIRPLAY2_BUNDLE_URL = (
+    "https://github.com/JaKobe924/ma-airplay1-receiver/releases/download/"
+    "{release}/ma-airplay2-{arch}.tar.gz"
+)
+AIRPLAY2_BUNDLE_SHA256: dict[str, str] = {}
+# platform.machine() spellings of the architectures the bundle is built for
+AIRPLAY2_BUNDLE_ARCHES = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+}
 
 # classic AirPlay always streams 44.1 kHz
 AIRPLAY_SAMPLE_RATE = 44100
@@ -247,8 +269,7 @@ def render_shairport_config(
         "{ACTIVE_STATE_TIMEOUT}": f"{float(timeout):.1f}",
         "{LATENCIES_BLOCK}": latencies_block,
         "{PIPE_FORMAT_BLOCK}": (
-            f'\toutput_format = "{AIRPLAY2_PIPE_FORMAT}";\n'
-            f"\toutput_rate = {AIRPLAY2_PIPE_RATE};\n"
+            f'\toutput_format = "{AIRPLAY2_PIPE_FORMAT}";\n\toutput_rate = {AIRPLAY2_PIPE_RATE};\n'
             if airplay2
             else ""
         ),
@@ -287,15 +308,16 @@ def airplay_receiver_ports(instance_id: str, player_ids: Iterable[str]) -> dict[
     return ports
 
 
-def is_supported_version(version: str) -> bool:
+def is_supported_version(version: str, airplay2: bool = False) -> bool:
     """
     Return whether a shairport-sync build can run the receivers.
 
-    It must be a classic AirPlay (AirPlay 1) build, 5.6.3 or newer, with the pipe
-    backend and metadata support.
+    It must be 5.6.3 or newer, with the pipe backend and metadata support, and built for
+    the AirPlay version the receivers run (classic AirPlay builds lack "AirPlay2").
 
     :param version: The version string the binary prints, e.g.
         "5.6.3-FFmpeg-OpenSSL-stdout-pipe-metadata-sysconfdir:/etc".
+    :param airplay2: Whether an AirPlay 2 build is needed.
     """
     if not (match := re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", version)):
         return False
@@ -304,8 +326,37 @@ def is_supported_version(version: str) -> bool:
     return (
         release >= MIN_SHAIRPORT_SYNC_VERSION
         and {"pipe", "metadata"} <= capabilities
-        and "AirPlay2" not in capabilities
+        and ("AirPlay2" in capabilities) == airplay2
     )
+
+
+def airplay2_bundle_arch(machine: str) -> str | None:
+    """
+    Return the AirPlay 2 bundle architecture for a platform.machine() value, if any.
+
+    :param machine: The machine name, e.g. "x86_64" or "aarch64".
+    """
+    return AIRPLAY2_BUNDLE_ARCHES.get(machine.lower())
+
+
+def airplay2_bundle_url(arch: str, release: str = AIRPLAY2_BUNDLE_RELEASE) -> str:
+    """
+    Return the download URL of the AirPlay 2 bundle for an architecture.
+
+    :param arch: The bundle architecture ("x86_64" or "aarch64").
+    :param release: The release the bundle belongs to.
+    """
+    return AIRPLAY2_BUNDLE_URL.format(release=release, arch=arch)
+
+
+def pipe_bytes_per_second(airplay2: bool) -> int:
+    """
+    Return the bytes per second of the PCM a receiver writes to its audio pipe.
+
+    :param airplay2: The receiver runs an AirPlay 2 build (48 kHz 32-bit stereo),
+        otherwise classic AirPlay (44.1 kHz 16-bit stereo).
+    """
+    return AIRPLAY2_PIPE_RATE * 4 * 2 if airplay2 else AIRPLAY_SAMPLE_RATE * 2 * 2
 
 
 def player_offset_for(

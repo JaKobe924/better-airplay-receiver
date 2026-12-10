@@ -16,6 +16,14 @@
       "label": "Latency offset per player",
       "description": "Optional: a latency offset for single players that replaces the global offset, as 'player name or id = offset in ms', separated by ';'. Example: 'Kitchen = -800; Living room = -1200'."
     },
+    "remote_control": {
+      "label": "Control the AirPlay sender",
+      "description": "Play/pause, next and previous in Music Assistant are sent to the device that streams (Music app on iPhone/Mac, iTunes and other apps that support AirPlay remote control, DACP)."
+    },
+    "sync_volume_to_sender": {
+      "label": "Sync volume to the sender",
+      "description": "Volume changes of the player in Music Assistant move the volume slider of the sending device too. Volume changes on the sending device always reach the player."
+    },
     "fixed_latency_ms": {
       "label": "Fixed AirPlay latency (ms)",
       "description": "Advanced: overrides the latency the AirPlay sender asks for (100 to 7600 ms). 0 uses the latency of the sender, which is recommended: senders delay their own video by the latency they ask for, a fixed latency can make audio and video drift apart. The latency offset is added on top."

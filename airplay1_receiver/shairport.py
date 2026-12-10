@@ -22,6 +22,9 @@ CONF_LATENCY_OFFSET = "latency_offset_ms"
 CONF_FIXED_LATENCY = "fixed_latency_ms"
 CONF_PLAYER_LATENCY_OFFSETS = "player_latency_offsets"
 CONF_ACTIVE_STATE_TIMEOUT = "active_state_timeout"
+# remote control of the sender (DACP): play/pause, next/previous, volume
+CONF_REMOTE_CONTROL = "remote_control"
+CONF_SYNC_VOLUME_TO_SENDER = "sync_volume_to_sender"
 
 # classic AirPlay always streams 44.1 kHz
 AIRPLAY_SAMPLE_RATE = 44100
@@ -305,3 +308,53 @@ def player_offset_for(
         if key and (value := offsets.get(key.casefold())) is not None:
             return value
     return None
+
+
+# ---------------------------------------------------------------------------
+# DACP: remote control of the AirPlay sender (iTunes / Music app / iOS)
+# ---------------------------------------------------------------------------
+# The sender announces a DACP service (`_dacp._tcp`, instance `iTunes_Ctrl_<DACP-ID>`) and
+# passes its DACP-ID and an Active-Remote token in the RTSP headers; shairport-sync hands
+# both over through the metadata pipe (`daid`, `acre`), with the sender's address (`clip`).
+DACP_SERVICE_TYPE = "_dacp._tcp.local."
+DACP_COMMANDS = {
+    "play": "play",
+    "pause": "pause",
+    "playpause": "playpause",
+    "next": "nextitem",
+    "previous": "previtem",
+    "stop": "stop",
+}
+
+
+def dacp_service_name(dacp_id: str) -> str:
+    """Return the mDNS name of the DACP service of a sender."""
+    return f"iTunes_Ctrl_{dacp_id.strip().upper()}.{DACP_SERVICE_TYPE}"
+
+
+def normalize_client_ip(ip: str) -> str:
+    """Return a sender address as given by shairport-sync, without an IPv4-mapped prefix."""
+    ip = ip.strip().strip("[]")
+    if ip.lower().startswith("::ffff:") and "." in ip:
+        return ip[7:]
+    return ip
+
+
+def dacp_url(host: str, port: int, command: str) -> str:
+    """
+    Return the URL of a DACP control command.
+
+    :param host: The sender's address (IPv4 or IPv6).
+    :param port: The port of the sender's DACP service.
+    :param command: The DACP command path, e.g. "nextitem".
+    """
+    host = normalize_client_ip(host)
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{int(port)}/ctrl-int/1/{command}"
+
+
+def dacp_volume_command(volume: float) -> str:
+    """Return the DACP command that sets the sender's volume (0-100)."""
+    volume = max(0.0, min(100.0, float(volume)))
+    return f"setproperty?dmcp.volume={volume:.6f}"

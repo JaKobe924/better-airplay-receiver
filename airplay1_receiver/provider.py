@@ -67,6 +67,7 @@ from music_assistant_models.streamdetails import StreamDetails, StreamMetadata
 from zeroconf import Error as ZeroconfError
 from zeroconf.asyncio import AsyncServiceInfo
 
+from .dacp import DacpError, DacpRemote
 from .helpers import get_shairport_sync_binary
 from .metadata import MdnsService, MetadataReader
 from .shairport import (
@@ -76,6 +77,9 @@ from .shairport import (
     CONF_FIXED_LATENCY,
     CONF_LATENCY_OFFSET,
     CONF_PLAYER_LATENCY_OFFSETS,
+    CONF_REMOTE_CONTROL,
+    CONF_SYNC_VOLUME_TO_SENDER,
+    DACP_COMMANDS,
     DEFAULT_ACTIVE_STATE_TIMEOUT_S,
     DEFAULT_LATENCY_OFFSET_MS,
     FIXED_LATENCY_MAX_MS,
@@ -84,6 +88,7 @@ from .shairport import (
     LatencySettings,
     airplay_receiver_ports,
     airplay_volume_from_percent,
+    dacp_volume_command,
     parse_player_latency_offsets,
     player_offset_for,
     render_shairport_config,
@@ -104,6 +109,8 @@ SUPPORTED_FEATURES = {ProviderFeature.AUDIO_SOURCE}
 AUDIO_PIPE_READER_TIMEOUT = 1.0
 # seconds a flush of the AirPlay client must last to count as a pause (a seek resumes at once)
 FLUSH_PAUSE_DELAY = 2.0
+# seconds a volume the sender reports is taken as the echo of a volume we sent it
+VOLUME_ECHO_WINDOW = 3.0
 
 
 @dataclass
@@ -159,6 +166,13 @@ class _ReceiverDaemon:
     # the mDNS service published on behalf of the running shairport-sync process
     mdns_info: AsyncServiceInfo | None = None
     mdns_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # remote control (DACP) of the AirPlay sender; created with the receiver
+    remote: DacpRemote | None = None
+    # the volume the sender last reported, and the one we last sent it (with its time),
+    # to keep the two volume directions from echoing each other
+    last_sender_volume: int | None = None
+    last_volume_sent: int | None = None
+    last_volume_sent_at: float = 0.0
 
     def cover_art_path(self, img_hash: str) -> str:
         """
@@ -312,12 +326,127 @@ class AirPlay1ReceiverProvider(PluginProvider):
         value: SourceControlValue = None,
     ) -> None:
         """
-        Handle source control commands (no-op: AirPlay receiver is passive).
+        Forward a control command of Music Assistant to the AirPlay sender (over DACP).
 
-        The AudioSource advertises no control capabilities, so MA will not invoke
-        any actions here. Override exists only to satisfy the contract.
+        Play/pause, next and previous reach the sending device (Music app, iTunes ...),
+        which then pauses, resumes or skips its stream; the flush/resume that follows on
+        the metadata pipe updates the player as for a pause on the device itself.
+
+        :raises PlayerCommandFailed: When the sender can not be controlled.
         """
-        del source_id, action
+        del value
+        daemon = self._daemons.get(source_id)
+        if daemon is None:
+            return
+        command = {
+            SourceControl.PLAY: DACP_COMMANDS["play"],
+            SourceControl.PAUSE: DACP_COMMANDS["pause"],
+            SourceControl.NEXT: DACP_COMMANDS["next"],
+            SourceControl.PREVIOUS: DACP_COMMANDS["previous"],
+            SourceControl.STOP: DACP_COMMANDS["pause"],
+        }.get(action)
+        if command is None:
+            raise UnsupportedFeaturedException(f"AirPlay senders can not handle {action}")
+        await self._send_remote_command(daemon, command)
+        if action == SourceControl.PAUSE and (player_id := daemon.in_use_by_player):
+            # paused from Music Assistant: show it at once instead of after the flush delay
+            self._cancel_pending_pause(daemon)
+            daemon.pending_pause_task = self.mass.create_task(
+                self._pause_after_flush(daemon, player_id, delay=0)
+            )
+
+    async def on_volume_change(self, source_id: str, volume: int) -> None:
+        """Move the volume slider of the AirPlay sender along with the player's volume."""
+        daemon = self._daemons.get(source_id)
+        if daemon is None or not self._volume_sync_enabled(daemon):
+            return
+        await self._send_volume_to_sender(daemon, volume)
+
+    async def _send_volume_to_sender(self, daemon: _ReceiverDaemon, volume: int) -> None:
+        """
+        Set the sender's volume, unless the change came from the sender itself.
+
+        :param daemon: The receiver whose sender to update.
+        :param volume: The player volume (0-100).
+        """
+        if volume == daemon.last_sender_volume:
+            # the sender is there already (the change came from it)
+            return
+        daemon.last_volume_sent = volume
+        daemon.last_volume_sent_at = time.time()
+        try:
+            await self._send_remote_command(daemon, dacp_volume_command(volume))
+        except PlayerCommandFailed as err:
+            # a sender without a volume control must not make the player's volume fail
+            self.logger.debug("Could not set the AirPlay sender's volume: %s", err)
+
+    async def _send_remote_command(self, daemon: _ReceiverDaemon, command: str) -> None:
+        """
+        Send a DACP command to the sender streaming to a receiver.
+
+        :raises PlayerCommandFailed: When remote control is off or the sender can't be reached.
+        """
+        if not self.get_config_value(CONF_REMOTE_CONTROL) or daemon.remote is None:
+            raise PlayerCommandFailed("Remote control of AirPlay senders is switched off")
+        try:
+            await daemon.remote.send(command)
+        except DacpError as err:
+            self.logger.warning("AirPlay remote control (%s) failed: %s", command, err)
+            raise PlayerCommandFailed(f"AirPlay remote control failed: {err}") from err
+
+    def _volume_sync_enabled(self, daemon: _ReceiverDaemon) -> bool:
+        """Return whether player volume changes go back to the sender of a receiver."""
+        return bool(
+            self.get_config_value(CONF_REMOTE_CONTROL)
+            and self.get_config_value(CONF_SYNC_VOLUME_TO_SENDER)
+            and daemon.remote is not None
+            and daemon.remote.available
+            and daemon.client_active
+        )
+
+    def _handle_dacp_update(self, daemon: _ReceiverDaemon, values: dict[str, str]) -> None:
+        """
+        Store the remote control values of the sender that the metadata pipe handed over.
+
+        :param daemon: The receiver the sender streams to.
+        :param values: Any of dacp_id, active_remote, client_ip and sender_name.
+        """
+        if daemon.remote is None:
+            return
+        daemon.remote.update(**values)
+        if "sender_name" in values:
+            daemon.stream_metadata.description = f"AirPlay: {daemon.remote.sender_name}"
+        self._refresh_source_caps(daemon)
+
+    def _refresh_source_caps(self, daemon: _ReceiverDaemon) -> None:
+        """Advertise the controls of a receiver's source that work right now."""
+        controllable = bool(
+            daemon.client_active
+            and self.get_config_value(CONF_REMOTE_CONTROL)
+            and daemon.remote is not None
+            and daemon.remote.available
+        )
+        source = daemon.audio_source
+        if (source.can_initiate, source.can_play_pause, source.can_next_previous) == (
+            daemon.client_active,
+            controllable,
+            controllable,
+        ):
+            return
+        became_controllable = controllable and not source.can_play_pause
+        daemon.audio_source = replace(
+            source,
+            can_initiate=daemon.client_active,
+            can_play_pause=controllable,
+            can_next_previous=controllable,
+        )
+        # the standing source entry feeds the connected player's cached source list
+        self.mass.players.trigger_player_update(daemon.player_id)
+        if became_controllable and self._volume_sync_enabled(daemon):
+            # start the sender's volume slider at the player's volume
+            player = self.mass.players.get_player(daemon.player_id)
+            if player is not None and player.volume_level is not None:
+                self.mass.create_task(self._send_volume_to_sender(daemon, int(player.volume_level)))
 
     async def on_source_selected(
         self,
@@ -615,6 +744,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
             # no title until a track plays, so the source shows by its own name
             stream_metadata=StreamMetadata(title=""),
         )
+        daemon.remote = DacpRemote(self.mass, self.logger)
         self._daemons[player_id] = daemon
         self._setup_shairport_daemon(daemon)
 
@@ -1012,6 +1142,11 @@ class AirPlay1ReceiverProvider(PluginProvider):
             )
             return
 
+        if "dacp" in metadata:
+            self._handle_dacp_update(daemon, metadata["dacp"])
+            if "sender_name" not in metadata["dacp"]:
+                return
+
         # Handle play state changes (shairport-sync's active state begin/end)
         if "play_state" in metadata:
             self._handle_play_state_change(daemon, metadata["play_state"])
@@ -1105,14 +1240,18 @@ class AirPlay1ReceiverProvider(PluginProvider):
                     self.mass.players.cmd_stop(current_player_id)
                 )
 
-    async def _pause_after_flush(self, daemon: _ReceiverDaemon, player_id: str) -> None:
+    async def _pause_after_flush(
+        self, daemon: _ReceiverDaemon, player_id: str, delay: float = FLUSH_PAUSE_DELAY
+    ) -> None:
         """
         Show the player as paused once a flush of the AirPlay client is not followed by a resume.
 
         :param daemon: The receiver whose AirPlay client flushed.
         :param player_id: The player streaming the receiver's source.
+        :param delay: Seconds to wait for a resume first (0: the pause came from us).
         """
-        await asyncio.sleep(FLUSH_PAUSE_DELAY)
+        if delay:
+            await asyncio.sleep(delay)
         daemon.pending_pause_task = None
         if daemon.in_use_by_player != player_id:
             return
@@ -1209,9 +1348,9 @@ class AirPlay1ReceiverProvider(PluginProvider):
         if daemon.client_active == active:
             return
         daemon.client_active = active
-        daemon.audio_source = replace(daemon.audio_source, can_initiate=active)
-        # the standing source entry feeds the connected player's cached source list
-        self.mass.players.trigger_player_update(daemon.player_id)
+        if not active:
+            daemon.last_sender_volume = daemon.last_volume_sent = None
+        self._refresh_source_caps(daemon)
 
     def _handle_volume_change(self, daemon: _ReceiverDaemon, volume: int) -> None:
         """
@@ -1223,6 +1362,18 @@ class AirPlay1ReceiverProvider(PluginProvider):
         :param daemon: The receiver daemon the volume change originates from.
         :param volume: The new volume level (0-100).
         """
+        previous_sender_volume = daemon.last_sender_volume
+        daemon.last_sender_volume = volume
+        # the sender reporting back a volume we just sent it (give or take rounding)
+        if (
+            daemon.last_volume_sent is not None
+            and abs(volume - daemon.last_volume_sent) <= 1
+            and time.time() - daemon.last_volume_sent_at < VOLUME_ECHO_WINDOW
+        ):
+            return
+        if previous_sender_volume == volume:
+            return
+
         # Skip the first volume event as it's the initial sync from default_airplay_volume
         # We don't want to override the player's current volume on startup
         if not daemon.first_volume_event_received:
@@ -1312,7 +1463,7 @@ class AirPlay1ReceiverProvider(PluginProvider):
 
 
 def latency_config_entries() -> tuple[ConfigEntry, ...]:
-    """Return the config entries of the latency settings (labels live in strings.json)."""
+    """Return the latency and remote control config entries (labels in strings.json)."""
     return (
         ConfigEntry(
             key=CONF_LATENCY_OFFSET,
@@ -1326,6 +1477,19 @@ def latency_config_entries() -> tuple[ConfigEntry, ...]:
             type=ConfigEntryType.STRING,
             required=False,
             default_value="",
+        ),
+        ConfigEntry(
+            key=CONF_REMOTE_CONTROL,
+            type=ConfigEntryType.BOOLEAN,
+            required=False,
+            default_value=True,
+        ),
+        ConfigEntry(
+            key=CONF_SYNC_VOLUME_TO_SENDER,
+            type=ConfigEntryType.BOOLEAN,
+            required=False,
+            default_value=True,
+            depends_on=CONF_REMOTE_CONTROL,
         ),
         ConfigEntry(
             key=CONF_FIXED_LATENCY,

@@ -16,6 +16,14 @@
       "label": "Latenz-Offset pro Player",
       "description": "Optional: ein eigener Latenz-Offset für einzelne Player, der den globalen Offset ersetzt, im Format 'Playername oder ID = Offset in ms', getrennt durch ';'. Beispiel: 'Küche = -800; Wohnzimmer = -1200'."
     },
+    "remote_control": {
+      "label": "AirPlay-Sender fernsteuern",
+      "description": "Play/Pause, Weiter und Zurück in Music Assistant werden an das sendende Gerät geschickt (Musik-App auf iPhone/Mac, iTunes und andere Apps mit AirPlay-Fernsteuerung, DACP)."
+    },
+    "sync_volume_to_sender": {
+      "label": "Lautstärke an den Sender zurückgeben",
+      "description": "Lautstärkeänderungen am Player in Music Assistant bewegen auch den Lautstärkeregler am sendenden Gerät. Änderungen am sendenden Gerät erreichen den Player immer."
+    },
     "fixed_latency_ms": {
       "label": "Feste AirPlay-Latenz (ms)",
       "description": "Erweitert: ersetzt die vom AirPlay-Sender vorgegebene Latenz (100 bis 7600 ms). 0 verwendet die Latenz des Senders und wird empfohlen: Sender verzögern ihr eigenes Video um genau diese Latenz, eine feste Latenz kann Bild und Ton auseinanderlaufen lassen. Der Latenz-Offset wird zusätzlich addiert."

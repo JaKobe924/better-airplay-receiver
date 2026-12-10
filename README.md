@@ -17,6 +17,9 @@ baut auf dem eingebauten Plugin „AirPlay Receiver“ von Music Assistant auf u
 | Latenz-Offset pro Player | ❌ | ✅ |
 | feste AirPlay-Latenz | ❌ | ✅ (erweitert) |
 | Timeout für das Sitzungsende | ❌ | ✅ (erweitert) |
+| Play/Pause, Weiter/Zurück aus MA an den Sender | ❌ | ✅ (DACP) |
+| Lautstärke aus MA am Sender-Regler | ❌ | ✅ |
+| Name des sendenden Geräts in den Metadaten | ❌ | ✅ |
 
 ## Warum Latenz einstellen?
 
@@ -40,6 +43,8 @@ Empfängers.
 | **Latenz-Offset pro Player** | `player_latency_offsets` | Text | leer | ersetzt den globalen Offset für einzelne Player |
 | Feste AirPlay-Latenz (ms) *(erweitert)* | `fixed_latency_ms` | 0, 100 … 7600 | 0 = Latenz des Senders | → `latencies.default` (in Frames bei 44,1 kHz) |
 | Sitzungsende nach Stille (s) *(erweitert)* | `active_state_timeout` | 1 … 60 | 10 | → `sessioncontrol.active_state_timeout` |
+| AirPlay-Sender fernsteuern | `remote_control` | an/aus | an | Play/Pause/Skip per DACP an den Sender |
+| Lautstärke an den Sender zurückgeben | `sync_volume_to_sender` | an/aus | an | Player-Lautstärke → Regler am Sender |
 
 **Format für „Latenz-Offset pro Player“:** `Playername oder Player-ID = Offset in ms`, mehrere
 Einträge mit `;` getrennt. Groß-/Kleinschreibung ist egal, ein angehängtes `ms` auch:
@@ -68,6 +73,31 @@ Küche = -800; Wohnzimmer = -1200; media_player.bad = -300
 2. Läuft der Ton dem Bild hinterher, mach den Offset negativer, z. B. in 100-ms-Schritten
    (−500, −600 …).
 3. Wenn verschiedene Lautsprecher unterschiedlich verzögern, trag eigene Werte pro Player ein.
+
+## Metadaten und Steuerung
+
+**Metadaten:** Titel, Interpret, Album, Cover, Länge und Fortschritt kommen über die
+Metadaten-Pipe von shairport-sync und erscheinen am Player in Music Assistant. Der Name des
+sendenden Geräts steht in der Beschreibung („AirPlay: iPhone von …“).
+
+**Steuerung aus Music Assistant:** Klassisches AirPlay erlaubt es dem Empfänger, den Sender
+fernzusteuern (DACP). Der Sender meldet dazu eine DACP-ID und einen „Active-Remote“-Token, und
+shairport-sync reicht beides zusammen mit der Adresse des Senders weiter. Das Plugin sucht den
+DACP-Dienst des Senders per mDNS (`iTunes_Ctrl_<ID>._dacp._tcp`) und schickt ihm HTTP-Befehle:
+
+| in Music Assistant | an den Sender |
+|---|---|
+| Pause / Stopp | `pause`, der Player zeigt sofort „pausiert“ |
+| Play | `play`, der Sender spielt weiter und der Player startet wieder |
+| Weiter / Zurück | `nextitem` / `previtem` |
+| Lautstärke am Player | `setproperty?dmcp.volume=…`, der Regler am iPhone/Mac bewegt sich mit |
+| Lautstärke am iPhone/Mac | geht wie bisher an den Player |
+
+Damit Lautstärkeänderungen nicht hin- und herspringen, erkennt das Plugin das Echo eines gerade
+gesendeten Werts und ignoriert es. Die Knöpfe erscheinen in Music Assistant nur, solange ein
+Sender streamt, der Fernsteuerung anbietet. Die Musik-App auf iPhone/iPad/Mac und iTunes können
+das. Manche Drittanbieter-Apps und Systemtöne können es nicht, dann bleiben die Knöpfe
+ausgeblendet. Spulen bietet AirPlay 1 über DACP nicht zuverlässig an.
 
 ## Voraussetzungen
 
@@ -159,6 +189,7 @@ airplay1_receiver/            ← der Provider (Ordnername = Domain)
 ├── shairport.py              reine Logik ohne MA-Abhängigkeit: Latenz-Validierung,
 │                             Config-Rendering, Ports, Versionsprüfung (unit-getestet)
 ├── metadata.py               Parser für die Metadaten-Pipe von shairport-sync
+├── dacp.py                   Fernsteuerung des Senders (DACP über HTTP, Port per mDNS)
 ├── helpers.py                findet und prüft das shairport-sync-Binary
 ├── strings.json              GUI-Texte (Englisch)
 ├── translations/de.json      GUI-Texte (Deutsch)

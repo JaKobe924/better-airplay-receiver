@@ -178,5 +178,37 @@ class MiscTest(unittest.TestCase):
         self.assertFalse(sps.is_supported_version("nonsense"))
 
 
+class DacpTest(unittest.TestCase):
+    """Helpers of the remote control of the sender."""
+
+    def test_service_name(self) -> None:
+        self.assertEqual(
+            sps.dacp_service_name("a1b2c3d4e5f60718"),
+            "iTunes_Ctrl_A1B2C3D4E5F60718._dacp._tcp.local.",
+        )
+
+    def test_client_ip(self) -> None:
+        self.assertEqual(sps.normalize_client_ip("::ffff:192.168.1.20"), "192.168.1.20")
+        self.assertEqual(sps.normalize_client_ip(" 192.168.1.20 "), "192.168.1.20")
+        self.assertEqual(sps.normalize_client_ip("fe80::1"), "fe80::1")
+
+    def test_url(self) -> None:
+        self.assertEqual(
+            sps.dacp_url("::ffff:10.0.0.5", 3689, "nextitem"),
+            "http://10.0.0.5:3689/ctrl-int/1/nextitem",
+        )
+        self.assertEqual(
+            sps.dacp_url("fe80::1", 50000, "pause"), "http://[fe80::1]:50000/ctrl-int/1/pause"
+        )
+
+    def test_volume_command(self) -> None:
+        self.assertEqual(sps.dacp_volume_command(42), "setproperty?dmcp.volume=42.000000")
+        self.assertEqual(sps.dacp_volume_command(150), "setproperty?dmcp.volume=100.000000")
+
+    def test_commands(self) -> None:
+        self.assertEqual(sps.DACP_COMMANDS["next"], "nextitem")
+        self.assertEqual(sps.DACP_COMMANDS["previous"], "previtem")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,4 +30,10 @@ async def test_latency_config_entries() -> None:
     )
 
     keys = {entry.key for entry in latency_config_entries()}
-    assert {"latency_offset_ms", "player_latency_offsets", "fixed_latency_ms"} <= keys
+    assert {
+        "latency_offset_ms",
+        "player_latency_offsets",
+        "fixed_latency_ms",
+        "remote_control",
+        "sync_volume_to_sender",
+    } <= keys

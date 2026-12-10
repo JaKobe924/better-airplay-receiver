@@ -23,6 +23,15 @@ if TYPE_CHECKING:
     from logging import Logger
 
 
+# ssnc metadata codes that carry what the remote control (DACP) of the sender needs
+DACP_METADATA_CODES = {
+    "daid": "dacp_id",
+    "acre": "active_remote",
+    "clip": "client_ip",
+    "snam": "sender_name",
+}
+
+
 @dataclass
 class MdnsService:
     """An mDNS service that shairport-sync hands over for publishing."""
@@ -385,6 +394,10 @@ class MetadataReader:
             # Send progress updates immediately (not batched with mden)
             if self.on_metadata and "elapsed_time" in self._current_metadata:
                 self.on_metadata({"elapsed_time": self._current_metadata["elapsed_time"]})
+        elif code in DACP_METADATA_CODES and isinstance(data, str):
+            # remote control of the sender: DACP-ID, Active-Remote token, address, name
+            if self.on_metadata and data.strip():
+                self.on_metadata({"dacp": {DACP_METADATA_CODES[code]: data.strip()}})
         elif code == "svrg":  # mDNS service to publish (mdns_backend = "metadata")
             if self.on_metadata and (service := self._parse_mdns_service(data)):
                 self.on_metadata({"mdns_service": service})

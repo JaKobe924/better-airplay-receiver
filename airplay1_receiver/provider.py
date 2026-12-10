@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import os
 import re
+import socket
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -124,6 +125,24 @@ VOLUME_ECHO_WINDOW = 3.0
 NQPTP_STARTUP_CHECK = 1.5
 # seconds before an NQPTP that exited while the plugin runs is started again
 NQPTP_RESTART_DELAY = 5.0
+NQPTP_PORTS = (319, 320)
+NQPTP_PORTS_HINT = (
+    "AirPlay 2 needs UDP ports 319 and 320 for itself: disable Music Assistant's AirPlay "
+    "player provider (it uses them to stream to AirPlay 2 speakers) and stop any other "
+    "AirPlay 2 receiver on this host, or switch this plugin to AirPlay 1."
+)
+
+
+def ptp_ports_taken() -> list[int]:
+    """Return the PTP ports (UDP 319/320) another process holds on IPv4."""
+    taken = []
+    for port in NQPTP_PORTS:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            try:
+                sock.bind(("0.0.0.0", port))
+            except OSError:
+                taken.append(port)
+    return taken
 
 
 @dataclass
@@ -1160,6 +1179,14 @@ class AirPlay1ReceiverProvider(PluginProvider):
             ports 319/320 are taken.
         """
         assert self._nqptp_bin
+        # NQPTP starts even when it gets the ports on IPv6 only (e.g. while Music Assistant's
+        # AirPlay provider holds them on IPv4): senders time over IPv4, so check up front
+        if taken := ptp_ports_taken():
+            msg = (
+                f"NQPTP, the timing service of AirPlay 2, can not start: UDP port(s) "
+                f"{', '.join(map(str, taken))} are in use. {NQPTP_PORTS_HINT}"
+            )
+            raise SetupFailedError(msg)
         proc = AsyncProcess([self._nqptp_bin], stderr=True, name="nqptp")
         await proc.start()
         lines: list[str] = []
@@ -1180,10 +1207,8 @@ class AirPlay1ReceiverProvider(PluginProvider):
             await proc.close()
             detail = lines[-1] if lines else f"exit code {proc.returncode}"
             msg = (
-                f"NQPTP, the timing service of AirPlay 2, could not start: {detail}. It needs "
-                "UDP ports 319 and 320 for itself: disable Music Assistant's AirPlay player "
-                "provider (it uses these ports to stream to AirPlay 2 speakers) or stop any "
-                "other AirPlay 2 receiver on this host, or switch this plugin to AirPlay 1."
+                f"NQPTP, the timing service of AirPlay 2, could not start: {detail}. "
+                f"{NQPTP_PORTS_HINT}"
             )
             raise SetupFailedError(msg)
         self._nqptp_proc = proc

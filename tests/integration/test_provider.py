@@ -45,7 +45,8 @@ async def test_latency_config_entries() -> None:
 @pytest.mark.skipif(not os.environ.get("MA_AIRPLAY2_BUNDLE"), reason="needs an AirPlay 2 bundle")
 async def test_airplay2_mode_starts_nqptp(mass: MusicAssistant) -> None:
     """In AirPlay 2 mode the plugin loads the AirPlay 2 build and runs NQPTP."""
-    config = await mass.config.save_provider_config(DOMAIN, {"airplay_mode": "airplay2"})
+    # a new instance goes through the setup flow, whose last step is this
+    config = await mass.config._create_provider_instance(DOMAIN, {"airplay_mode": "airplay2"})
     provider = mass.get_provider(config.instance_id)
     assert provider is not None, "the plugin did not load"
     assert provider._airplay2
@@ -54,3 +55,16 @@ async def test_airplay2_mode_starts_nqptp(mass: MusicAssistant) -> None:
     assert provider._decoded_audio_format.sample_rate == 48000
     await mass.unload_provider(config.instance_id)
     assert provider._nqptp_proc is None
+
+
+@pytest.mark.skipif(not os.environ.get("MA_AIRPLAY2_BUNDLE"), reason="needs an AirPlay 2 bundle")
+async def test_airplay2_mode_reports_taken_ptp_ports(mass: MusicAssistant) -> None:
+    """With the AirPlay player provider holding UDP 319/320, the plugin says why it fails."""
+    airplay = await mass.config._create_provider_instance("airplay", {})
+    airplay_provider = mass.get_provider(airplay.instance_id)
+    assert airplay_provider is not None
+    if not await airplay_provider.wait_ptp_daemon_ready(10):
+        pytest.skip("the AirPlay provider's PTP daemon did not start here")
+    with pytest.raises(Exception, match="NQPTP") as err:
+        await mass.config._create_provider_instance(DOMAIN, {"airplay_mode": "airplay2"})
+    print(f"error shown to the user: {err.value}")

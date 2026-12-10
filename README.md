@@ -20,6 +20,7 @@ baut auf dem eingebauten Plugin „AirPlay Receiver“ von Music Assistant auf u
 | Play/Pause, Weiter/Zurück aus MA an den Sender | ❌ | ✅ (DACP) |
 | Lautstärke aus MA am Sender-Regler | ❌ | ✅ |
 | Name des sendenden Geräts in den Metadaten | ❌ | ✅ |
+| **AirPlay 2** (mehrere Räume im iPhone, Home-App) | ❌ | ✅ (umschaltbar) |
 
 ## Warum Latenz einstellen?
 
@@ -39,6 +40,7 @@ Empfängers.
 |---|---|---|---|---|
 | Verbundene Wiedergabegeräte | `connected_players` | – | leer | Player, die als AirPlay-Empfänger erscheinen |
 | Angegebener Gerätename | `publish_name_template` | – | `Player \| Music Assistant` | Name in der AirPlay-Liste |
+| **AirPlay-Version** | `airplay_mode` | AirPlay 1 / AirPlay 2 | AirPlay 1 | siehe [AirPlay 2](#airplay-2) |
 | **Latenz-Offset (ms)** | `latency_offset_ms` | −1900 … 2000 | 0 | → `audio_backend_latency_offset_in_seconds` |
 | **Latenz-Offset pro Player** | `player_latency_offsets` | Text | leer | ersetzt den globalen Offset für einzelne Player |
 | Feste AirPlay-Latenz (ms) *(erweitert)* | `fixed_latency_ms` | 0, 100 … 7600 | 0 = Latenz des Senders | → `latencies.default` (in Frames bei 44,1 kHz) |
@@ -104,6 +106,40 @@ ausgeblendet. Spulen bietet AirPlay 1 über DACP nicht zuverlässig an.
 keine DACP-Daten. Schlägt ein Befehl fehl, steht dort `AirPlay remote control (…) failed`
 mit dem Grund. Bei Log-Stufe „debug“ zeigt `controls enabled/disabled`, wann die Knöpfe
 freigegeben werden.
+
+## AirPlay 2
+
+In den Plugin-Einstellungen lässt sich unter **AirPlay-Version** auf **AirPlay 2 (Multiroom)**
+umschalten. Dann kann das iPhone im AirPlay-Menü **mehrere Räume gleichzeitig** wählen, auch
+zusammen mit anderen AirPlay-2-Geräten (HomePod, Apple TV …). Die Empfänger lassen sich
+außerdem zur Home-App hinzufügen.
+
+**Was beim Umschalten passiert:**
+
+1. Das Music-Assistant-Image enthält nur einen klassischen shairport-sync-Build. Deshalb lädt
+   das Plugin beim ersten Start einmalig ein Paket aus den
+   [Releases dieses Repositorys](https://github.com/JaKobe924/ma-airplay1-receiver/releases)
+   (ca. 50 MB, Prüfsumme fest im Code hinterlegt). Es enthält shairport-sync 5.6.3 als
+   AirPlay-2-Build und den Zeitdienst NQPTP 1.2.9. Das Paket liegt im Datenordner von Music
+   Assistant (`/data/airplay1_receiver/…`) und übersteht so Neustarts und Add-on-Updates. Gebaut
+   wird es von [`.github/workflows/airplay2-bundle.yml`](.github/workflows/airplay2-bundle.yml)
+   aus [`airplay2/Dockerfile`](airplay2/Dockerfile) und dort im echten MA-Image getestet.
+2. Das Plugin startet **einen** NQPTP-Prozess für alle Empfänger und pro Player einen
+   shairport-sync. Der Ton kommt dann als PCM 32 Bit/48 kHz bei Music Assistant an.
+
+**Grenzen:**
+
+- **UDP-Ports 319/320:** NQPTP braucht sie exklusiv. Der **AirPlay-Player-Provider** von Music
+  Assistant (Streamen *an* AirPlay-Lautsprecher) belegt dieselben Ports. Wer keine
+  AirPlay-Lautsprecher in MA nutzt, deaktiviert ihn unter *Einstellungen → Provider*. Sonst
+  bricht das Plugin mit „NQPTP … could not start“ ab. Das gilt auch, wenn auf demselben Host
+  schon ein anderer AirPlay-2-Empfänger läuft (z. B. ein shairport-sync-Add-on).
+- Nur **64-Bit-Systeme** (x86_64, aarch64). 32-Bit-ARM (ältere Raspberry-Pi-Images) geht nicht.
+- **Feste AirPlay-Latenz** wirkt nur bei AirPlay 1. Der **Latenz-Offset** wirkt in beiden Modi.
+- **Fernsteuerung (Play/Pause/Skip)** nutzt weiter DACP. Ob ein Sender das bei AirPlay 2
+  anbietet, zeigt die Log-Zeile `offers remote control`. Fehlt sie, bleiben die Knöpfe grau.
+- Eigenes Paket statt Download: `MA_AIRPLAY2_BUNDLE=/pfad/zum/ordner` (mit `bin/shairport-sync`
+  und `bin/nqptp`).
 
 ## Voraussetzungen
 
@@ -224,13 +260,14 @@ airplay1_receiver/            ← der Provider (Ordnername = Domain)
 ├── metadata.py               Parser für die Metadaten-Pipe von shairport-sync
 ├── dacp.py                   Fernsteuerung des Senders (DACP über HTTP, Port per mDNS)
 ├── compat.py                 passt Aufrufe an die API der laufenden MA-Version an
-├── helpers.py                findet und prüft das shairport-sync-Binary
+├── helpers.py                findet und prüft shairport-sync, lädt das AirPlay-2-Paket
 ├── strings.json              GUI-Texte (Englisch)
 ├── translations/de.json      GUI-Texte (Deutsch)
 ├── icon.svg
 └── bin/
     ├── shairport-sync.conf   Konfigurations-Vorlage pro Empfänger (inkl. Latenz-Platzhaltern)
     └── README.md
+airplay2/                     Build (Dockerfile, bundle.sh) und Smoke-Test des AirPlay-2-Pakets
 patches/                      Patch für den AirPlay-Player-Provider von MA
 scripts/install.sh            Installation in eine bestehende MA-Installation / einen Container
 tests/                        Unit-Tests (nur Standardbibliothek) + Integrationstests

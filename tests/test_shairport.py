@@ -202,6 +202,14 @@ class AirPlay2Test(unittest.TestCase):
         # every DACP command the plugin sends has a remote pipe counterpart
         self.assertLessEqual(set(sps.DACP_COMMANDS.values()), sps.REMOTE_PIPE_COMMANDS)
 
+    def test_diagnostics_in_config(self) -> None:
+        latency = sps.LatencySettings.from_values()
+        self.assertNotIn("diagnostics", render(latency))
+        config = render(latency, diagnostics=True)
+        self.assertIn('statistics = "yes";', config)
+        self.assertIn("log_verbosity = 1;", config)
+        self.assertNotIn("{DIAGNOSTICS_BLOCK}", config)
+
     def test_remote_pipe_in_config(self) -> None:
         latency = sps.LatencySettings.from_values()
         self.assertNotIn("remote_pipe_name", render(latency))

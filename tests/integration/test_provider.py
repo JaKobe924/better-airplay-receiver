@@ -10,6 +10,7 @@ Needs a Music Assistant server checkout installed in the active virtual environm
 from __future__ import annotations
 
 import os
+import pathlib
 from typing import TYPE_CHECKING
 
 import pytest
@@ -128,3 +129,37 @@ async def test_stream_type_item() -> None:
     reader = MetadataReader("/nonexistent", logging.getLogger(__name__), items.append)
     await reader._process_metadata_item("ssnc", "styp", "Buffered")
     assert items == [{"stream_type": "Buffered"}]
+
+
+async def test_sample_pipe_fill(tmp_path: pathlib.Path) -> None:
+    """The fill level of a pipe with a reader is read; without a reader there is none."""
+    from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
+        sample_pipe_fill,
+    )
+
+    fifo = str(tmp_path / "audio")
+    os.mkfifo(fifo)
+    assert sample_pipe_fill(fifo) is None
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        os.write(writer, b"\0" * 4096)
+        sample = sample_pipe_fill(fifo)
+        assert sample is not None
+        filled, capacity = sample
+        assert filled == 4096
+        assert capacity >= 65536
+    finally:
+        os.close(writer)
+        os.close(reader)
+
+
+async def test_diagnostics_entry() -> None:
+    """The diagnostics setting is offered, advanced and off by default."""
+    from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
+        latency_config_entries,
+    )
+
+    entry = next(e for e in latency_config_entries() if e.key == "diagnostics")
+    assert entry.default_value is False
+    assert entry.advanced

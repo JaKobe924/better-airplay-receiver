@@ -39,6 +39,10 @@
     "active_state_timeout": {
       "label": "Sitzungsende nach Stille (s)",
       "description": "Erweitert: Sekunden ohne Audio, nach denen die AirPlay-Sitzung als beendet gilt und die Wiedergabe auf dem Player stoppt."
+    },
+    "diagnostics": {
+      "label": "Diagnose (Aussetzer)",
+      "description": "Erweitert: schreibt pro Empfänger ins Log von Music Assistant, was bei der Suche nach der Ursache von Stottern hilft: die Statistik von shairport-sync (fehlende, späte und zu späte Pakete, Wiederholungsanfragen, Pufferstände), seine Meldungen zu verworfenem Ton, alle 10 s den Füllstand der Audio-Pipe zu Music Assistant und am Ende jeder Sitzung eine Zusammenfassung. Probleme erscheinen als Warnung. Erzeugt viele Log-Zeilen, danach wieder ausschalten. Speichern startet die Empfänger neu."
     }
   },
   "manifest": {

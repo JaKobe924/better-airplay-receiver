@@ -39,6 +39,10 @@
     "active_state_timeout": {
       "label": "Session end after silence (s)",
       "description": "Advanced: seconds without audio after which the AirPlay session counts as ended and playback on the player stops."
+    },
+    "diagnostics": {
+      "label": "Diagnostics (audio dropouts)",
+      "description": "Advanced: writes what helps find the cause of stuttering to the Music Assistant log, per receiver: the statistics of shairport-sync (missing, late and too late packets, resend requests, buffer levels), its messages about dropped audio, every 10 s how full the audio pipe to Music Assistant is, and a summary at the end of each session. Problems are logged as warnings. Produces a lot of log output: switch it off again afterwards. Saving restarts the receivers."
     }
   },
   "manifest": {

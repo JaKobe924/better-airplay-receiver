@@ -1,0 +1,118 @@
+"""Unit tests of the diagnostics of the audio path (no Music Assistant needed)."""
+
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PROVIDER = ROOT / "better_airplay_receiver"
+
+_spec = importlib.util.spec_from_file_location(
+    "better_airplay_diagnostics", PROVIDER / "diagnostics.py"
+)
+assert _spec and _spec.loader
+diag = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = diag
+_spec.loader.exec_module(diag)
+
+# as shairport-sync 5.6.3 prints them for an AirPlay 2 realtime stream to the pipe backend
+HEADING = "Missing |   Late | Too Late | Resend Reqs | Min Buffers | Max Buffers | Received FPS"
+VALUES_1 = "      0        0          0             0             38            41       47998.12"
+VALUES_2 = "      4        1          2             3             12            40       48001.50"
+
+
+class StripPrefixTest(unittest.TestCase):
+    def test_prefixes(self) -> None:
+        self.assertEqual(
+            diag.strip_log_prefix(
+                '         0.125683479 "remote/remote_pipe.c:96" *warning: remote pipe: x.'
+            ),
+            "remote pipe: x.",
+        )
+        self.assertEqual(diag.strip_log_prefix("  plain message "), "plain message")
+        self.assertEqual(diag.strip_log_prefix(HEADING), HEADING)
+
+
+class StatisticsParserTest(unittest.TestCase):
+    def test_heading_then_values(self) -> None:
+        parser = diag.StatisticsParser()
+        self.assertIsNone(parser.feed(HEADING))
+        values = parser.feed(VALUES_1)
+        assert values is not None
+        self.assertEqual(values["Missing"], 0)
+        self.assertEqual(values["Min Buffers"], 38)
+        self.assertAlmostEqual(values["Received FPS"] or 0, 47998.12)
+
+    def test_values_without_heading_and_other_lines(self) -> None:
+        parser = diag.StatisticsParser()
+        self.assertIsNone(parser.feed(VALUES_1))
+        parser.feed(HEADING)
+        self.assertIsNone(parser.feed("Connection 1: AirPlay 2 Realtime playback."))
+        self.assertIsNone(parser.feed("1 2"))
+
+    def test_kib_and_na(self) -> None:
+        parser = diag.StatisticsParser()
+        parser.feed("Min Buffer Size | Min DAC Queue")
+        values = parser.feed("   512k            n/a")
+        self.assertEqual(values, {"Min Buffer Size": 512 * 1024, "Min DAC Queue": None})
+        self.assertIn("512 KiB", diag.format_statistics(values or {}))
+
+
+class TroubleLineTest(unittest.TestCase):
+    def test_trouble(self) -> None:
+        for message in (
+            "dropping buffer that should have played before the last actually played.",
+            "Realtime Audio Receiver -- bad packet dropped.",
+            "No frames received in the last sampling interval.",
+            'error 32 writing to the pipe named "/tmp/x": "Broken pipe".',
+        ):
+            self.assertTrue(diag.is_trouble_line(message), message)
+        self.assertFalse(diag.is_trouble_line("Connection 1: AirPlay 2 Buffered playback."))
+
+
+class SessionDiagnosticsTest(unittest.TestCase):
+    def test_counters_and_summary(self) -> None:
+        parser = diag.StatisticsParser()
+        parser.feed(HEADING)
+        session = diag.SessionDiagnostics(started=0.0, stream_type="Realtime")
+        self.assertEqual(session.add_statistics(parser.feed(VALUES_1) or {}), {})
+        increased = session.add_statistics(parser.feed(VALUES_2) or {})
+        self.assertEqual(increased, {"Missing": 4, "Late": 1, "Too Late": 2, "Resend Reqs": 3})
+        # shairport-sync restarts its counters with a new play session
+        session.add_statistics({"Missing": 1.0})
+        self.assertEqual(session.counters["Missing"], 5)
+        self.assertTrue(session.add_message("bad packet dropped."))
+        self.assertFalse(session.add_message("Connection 2: something else."))
+        summary = session.summary(384000, now=125.0)
+        for part in (
+            "2:05 min",
+            "Realtime",
+            "missing: 5",
+            "too late: 2",
+            "min buffers: 12",
+            "audio warnings: 1",
+        ):
+            self.assertIn(part, summary)
+
+
+class PipeFillWindowTest(unittest.TestCase):
+    def test_full_pipe(self) -> None:
+        window = diag.PipeFillWindow()
+        window.add(1024, 65536)
+        self.assertFalse(window.ran_full)
+        window.add(65536, 65536)
+        self.assertTrue(window.ran_full)
+        text = window.describe(384000)
+        self.assertIn("min 1 KiB (3 ms)", text)
+        self.assertIn("max 64 KiB (171 ms) of 64 KiB (171 ms)", text)
+        self.assertIn("full in 1 of 2 samples", text)
+        session = diag.SessionDiagnostics(started=0.0)
+        session.add_pipe_window(window)
+        self.assertIn("full in 1 of 2 samples", session.summary(384000, now=1.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

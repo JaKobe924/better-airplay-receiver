@@ -11,6 +11,7 @@ _airplay) through the metadata pipe and keeps running.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import os
 import re
 import subprocess
@@ -43,6 +44,14 @@ os.mkfifo(meta_pipe)
 remote_pipe = os.path.join(work, "remote")
 os.mkfifo(remote_pipe)
 
+_spec = importlib.util.spec_from_file_location(
+    "plugin_shairport", os.path.join(os.path.dirname(TEMPLATE), "..", "shairport.py")
+)
+assert _spec and _spec.loader
+_plugin_config = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = _plugin_config
+_spec.loader.exec_module(_plugin_config)
+
 with open(TEMPLATE, encoding="utf-8") as file:
     config = file.read()
 for key, value in {
@@ -56,8 +65,12 @@ for key, value in {
     "{LATENCIES_BLOCK}": "",
     "{PIPE_FORMAT_BLOCK}": '\toutput_format = "S32_LE";\n\toutput_rate = 48000;\n',
     "{REMOTE_PIPE_LINE}": f'\tremote_pipe_name = "{remote_pipe}";\n',
+    # the real diagnostics block of the plugin: shairport-sync must accept it
+    "{DIAGNOSTICS_BLOCK}": _plugin_config.DIAGNOSTICS_CONFIG_BLOCK,
 }.items():
     config = config.replace(key, value)
+if leftover := re.findall(r"\{[A-Z_]+\}", config):
+    fail(f"placeholders left in the configuration: {leftover}")
 config_file = os.path.join(work, "shairport-sync.conf")
 with open(config_file, "w", encoding="utf-8") as file:
     file.write(config)

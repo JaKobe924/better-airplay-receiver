@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
 
 # the plugin version, shown in the log when it loads; keep in step with pyproject.toml
-PLUGIN_VERSION = "0.7.0"
+PLUGIN_VERSION = "0.8.0"
 
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
@@ -28,6 +28,21 @@ CONF_ACTIVE_STATE_TIMEOUT = "active_state_timeout"
 # remote control of the sender (DACP): play/pause, next/previous, volume
 CONF_REMOTE_CONTROL = "remote_control"
 CONF_SYNC_VOLUME_TO_SENDER = "sync_volume_to_sender"
+CONF_DIAGNOSTICS = "diagnostics"
+
+# shairport-sync configuration block that turns the statistics on. log_verbosity 1 adds the
+# columns that shairport-sync only prints in a debug mode (missing and late packets, buffer
+# levels) and its noteworthy debug messages.
+DIAGNOSTICS_CONFIG_BLOCK = (
+    "diagnostics =\n"
+    "{\n"
+    '\tstatistics = "yes";\n'
+    "\tlog_verbosity = 1;\n"
+    '\tlog_show_file_and_line = "no";\n'
+    '\tlog_show_time_since_startup = "no";\n'
+    '\tlog_show_time_since_last_message = "no";\n'
+    "};\n"
+)
 CONF_AIRPLAY_MODE = "airplay_mode"
 
 AIRPLAY_MODE_1 = "airplay1"
@@ -262,6 +277,7 @@ def render_shairport_config(
     active_state_timeout: Any = DEFAULT_ACTIVE_STATE_TIMEOUT_S,
     airplay2: bool = False,
     remote_pipe: str | None = None,
+    diagnostics: bool = False,
 ) -> str:
     """
     Fill the shairport-sync configuration template of one receiver.
@@ -275,6 +291,7 @@ def render_shairport_config(
     :param latency: The validated latency settings.
     :param active_state_timeout: Seconds of silence before playback counts as ended.
     :param airplay2: The receiver runs an AirPlay 2 build: its pipe carries 48 kHz 32-bit.
+    :param diagnostics: Turn on the statistics and noteworthy debug messages of shairport-sync.
     :param remote_pipe: The named pipe the receiver reads remote control commands from (an
         AirPlay 2 build with the remote pipe patch), if any.
     """
@@ -304,6 +321,7 @@ def render_shairport_config(
             if airplay2
             else ""
         ),
+        "{DIAGNOSTICS_BLOCK}": DIAGNOSTICS_CONFIG_BLOCK if diagnostics else "",
         "{REMOTE_PIPE_LINE}": (
             f'\tremote_pipe_name = "{escape_libconfig_string(remote_pipe)}";\n'
             if remote_pipe

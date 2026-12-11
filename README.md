@@ -94,6 +94,7 @@ Werte in kleinen Schritten (z. B. 20 ms) ändern, bis die Räume gleichzeitig kl
 | Lautstärke an den Sender zurückgeben | `sync_volume_to_sender` | an/aus | an | Player-Lautstärke → Regler am iPhone |
 | Feste AirPlay-Latenz (ms) *(erweitert)* | `fixed_latency_ms` | 0, 100 … 7600 | 0 = Latenz des Senders | nur AirPlay 1 |
 | Sitzungsende nach Stille (s) *(erweitert)* | `active_state_timeout` | 1 … 60 | 10 | → `sessioncontrol.active_state_timeout` |
+| Diagnose (Aussetzer) *(erweitert)* | `diagnostics` | an/aus | aus | siehe [Stottern untersuchen](#stottern-untersuchen) |
 
 Beim Speichern lädt Music Assistant das Plugin neu. Eine laufende AirPlay-Sitzung bricht dabei
 kurz ab. Die aktive Latenz steht beim Start jedes Empfängers im Log
@@ -123,6 +124,35 @@ kurz ab. Die aktive Latenz steht beim Start jedes Empfängers im Log
 Mit der Log-Stufe „debug“ zeigt das Plugin zusätzlich jeden Befehl
 (`AirPlay 2 remote control of '…': …`) und wann die Knöpfe freigegeben werden
 (`controls enabled/disabled`).
+
+### Stottern untersuchen
+
+Die erweiterte Einstellung **Diagnose (Aussetzer)** schreibt pro Empfänger ins Log, was bei
+der Ursachensuche hilft. Alle Zeilen beginnen mit dem Namen des Empfängers in eckigen Klammern:
+
+| Log-Zeile | Bedeutung |
+|---|---|
+| `[…] statistics: Missing: 0, Late: 0, Too Late: 0, Resend Reqs: 0, …` | Statistik von shairport-sync, alle paar Sekunden während einer Sitzung |
+| `[…] audio problems since the last statistics: missing +4, …` (Warnung) | Pakete vom iPhone fehlten oder kamen zu spät, meist WLAN |
+| `[…] shairport-sync: …` (Warnung) | shairport-sync hat Ton verworfen oder nichts empfangen |
+| `[…] audio pipe: min … max … of …` | Füllstand der Pipe zu Music Assistant, alle 10 s |
+| `[…] audio pipe: … full …` (Warnung) | Music Assistant liest zu langsam, shairport-sync blockiert und verwirft Ton |
+| `[…] session summary: …` | Zusammenfassung am Ende jeder Sitzung |
+
+So lässt sich die Ursache eingrenzen:
+
+- **Fehlende oder späte Pakete:** Der Ton kommt schon lückenhaft vom iPhone an (WLAN, Abstand
+  zum Router, 2,4 GHz). Host per LAN anbinden, iPhone näher an den Router.
+- **Pipe läuft voll:** Music Assistant oder der Lautsprecher kommt nicht hinterher (CPU-Last,
+  langsamer Player-Stream). Die Pipe fasst unter Linux normal 64 KiB, bei AirPlay 2
+  (48 kHz, 32 Bit) also nur etwa 170 ms Ton.
+- **Beides unauffällig, trotzdem Stottern:** Dann liegt es hinter Music Assistant, beim
+  Player oder seinem Netzwerk. Gegenprobe: dieselbe Musik direkt aus Music Assistant auf den
+  Lautsprecher spielen.
+
+Shairport-sync gibt am Pipe-Ausgang nur einen Teil seiner Statistik aus; bei AirPlay 2
+„Buffered“ (Apple Music) ist es vor allem der minimale Pufferstand (`Min Buffer Size`).
+Die Diagnose erzeugt viele Log-Zeilen; danach wieder ausschalten.
 
 ## Wie AirPlay 2 funktioniert
 
@@ -244,6 +274,7 @@ better_airplay_receiver/      ← der Provider (Ordnername = Domain)
 ├── shairport.py              reine Logik ohne MA-Abhängigkeit: Latenz, Config-Rendering,
 │                             Ports, Versionsprüfung, Befehle der Steuer-Pipe (unit-getestet)
 ├── metadata.py               Parser für die Metadaten-Pipe von shairport-sync
+├── diagnostics.py            Diagnose: Statistik, Pipe-Füllstand, Sitzungszusammenfassung
 ├── dacp.py                   Fernsteuerung von AirPlay-1-Sendern (DACP über HTTP)
 ├── compat.py                 passt Aufrufe an die API der laufenden MA-Version an
 ├── helpers.py                findet shairport-sync, lädt und prüft das AirPlay-2-Paket

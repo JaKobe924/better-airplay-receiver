@@ -10,10 +10,13 @@ from __future__ import annotations
 import asyncio
 import pathlib
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from music_assistant_models.enums import PlayerType
+
+if TYPE_CHECKING:
+    from music_assistant.mass import MusicAssistant
 
 GROUP = PlayerType.GROUP
 PLAYER = PlayerType.PLAYER
@@ -106,8 +109,13 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
 
 
 @pytest.fixture
-def plugin(tmp_path: pathlib.Path) -> Any:
-    """The provider, with a stand-in for Music Assistant and recorded playback starts."""
+def plugin(mass: MusicAssistant, tmp_path: pathlib.Path) -> Any:
+    """
+    The provider, with a stand-in for Music Assistant and recorded playback starts.
+
+    The real Music Assistant (mass) only loads the community provider, so it can be imported.
+    """
+    del mass
     from music_assistant.providers.better_airplay_receiver import provider  # noqa: PLC0415
     from music_assistant.providers.better_airplay_receiver.grouping import (  # noqa: PLC0415
         GroupStore,
@@ -249,11 +257,12 @@ async def test_leftover_groups_are_removed(plugin: Any) -> None:
     assert plugin._group_store.load() == {}
 
 
-async def test_group_rooms_entry() -> None:
+async def test_group_rooms_entry(mass: MusicAssistant) -> None:
     """The setting is offered and off by default."""
     from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
         latency_config_entries,
     )
 
+    del mass
     entry = next(e for e in latency_config_entries() if e.key == "group_rooms")
     assert entry.default_value is False

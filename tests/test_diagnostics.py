@@ -98,6 +98,28 @@ class SessionDiagnosticsTest(unittest.TestCase):
             self.assertIn(part, summary)
 
 
+class StreamStartTest(unittest.TestCase):
+    def test_stream_start(self) -> None:
+        self.assertTrue(
+            diag.is_stream_start(
+                'Connection 1: AirPlay 2 Realtime playback. Source: "Test". Input format: x.'
+            )
+        )
+        self.assertTrue(diag.is_stream_start("Connection 2: AirPlay 2 Buffered playback."))
+        self.assertFalse(diag.is_stream_start("Connection 1: Playback stopped."))
+        self.assertFalse(diag.is_stream_start('password is "(null)".'))
+
+    def test_full_pipe_wording(self) -> None:
+        self.assertIn("had to wait", diag.describe_full_pipe(0))
+        self.assertNotIn("dropped", diag.describe_full_pipe(0))
+        self.assertIn("dropped audio (too late +3)", diag.describe_full_pipe(3))
+
+    def test_too_late_since_pipe_report(self) -> None:
+        session = diag.SessionDiagnostics(started=0.0)
+        session.add_statistics({"Too Late": 2.0, "Missing": 1.0})
+        self.assertEqual(session.too_late_since_pipe_report, 2)
+
+
 class PipeFillWindowTest(unittest.TestCase):
     def test_full_pipe(self) -> None:
         window = diag.PipeFillWindow()
@@ -112,6 +134,17 @@ class PipeFillWindowTest(unittest.TestCase):
         session = diag.SessionDiagnostics(started=0.0)
         session.add_pipe_window(window)
         self.assertIn("full in 1 of 2 samples", session.summary(384000, now=1.0))
+
+    def test_stream_start_is_no_warning(self) -> None:
+        window = diag.PipeFillWindow()
+        window.add(65536, 65536, stream_starting=True)
+        self.assertFalse(window.ran_full)
+        self.assertIn("full at the stream start in 1", window.describe(384000))
+        session = diag.SessionDiagnostics(started=0.0)
+        session.add_pipe_window(window)
+        self.assertIn(
+            "full in 0 of 1 samples (+1 at stream starts)", session.summary(384000, now=1.0)
+        )
 
 
 if __name__ == "__main__":

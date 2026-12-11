@@ -131,20 +131,23 @@ async def test_stream_type_item() -> None:
     assert items == [{"stream_type": "Buffered"}]
 
 
-async def test_sample_pipe_fill(tmp_path: pathlib.Path) -> None:
-    """The fill level of a pipe is read, and the measurement does not wake a waiting reader."""
+async def test_check_audio_pipe(tmp_path: pathlib.Path) -> None:
+    """The pipe is enlarged and its fill level read, without waking a waiting reader."""
     import threading  # noqa: PLC0415
 
+    from music_assistant.providers.better_airplay_receiver.diagnostics import (  # noqa: PLC0415
+        AUDIO_PIPE_SIZE,
+    )
     from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
-        sample_pipe_fill,
+        check_audio_pipe,
     )
 
     fifo = str(tmp_path / "audio")
     os.mkfifo(fifo)
-    assert sample_pipe_fill(str(tmp_path / "missing")) is None
+    assert check_audio_pipe(str(tmp_path / "missing"), AUDIO_PIPE_SIZE) is None
 
     # Music Assistant's ffmpeg opens the pipe for reading and waits for shairport-sync to
-    # open it for writing: a measurement must not end that wait (it would read end-of-file)
+    # open it for writing: checking the pipe must not end that wait (it would read EOF)
     opened = threading.Event()
 
     def _reader() -> None:
@@ -155,21 +158,24 @@ async def test_sample_pipe_fill(tmp_path: pathlib.Path) -> None:
     thread = threading.Thread(target=_reader, daemon=True)
     thread.start()
     for _ in range(3):
-        assert sample_pipe_fill(fifo) is not None
+        assert check_audio_pipe(fifo, AUDIO_PIPE_SIZE) is not None
     thread.join(0.3)
-    assert not opened.is_set(), "the measurement woke the waiting reader"
+    assert not opened.is_set(), "checking the pipe woke the waiting reader"
 
     writer = os.open(fifo, os.O_WRONLY)  # shairport-sync opens the pipe
     thread.join(2)
     assert opened.is_set()
     reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        os.write(writer, b"\0" * 4096)
-        sample = sample_pipe_fill(fifo)
+        # a pipe opened anew starts at the default size and is enlarged once
+        sample = check_audio_pipe(fifo, AUDIO_PIPE_SIZE)
         assert sample is not None
-        filled, capacity = sample
-        assert filled == 4096
-        assert capacity >= 65536
+        _filled, capacity, enlarged_from = sample
+        assert enlarged_from == 65536
+        assert capacity == AUDIO_PIPE_SIZE
+        # more than the default capacity now fits without blocking
+        os.write(writer, b"\0" * 200_000)
+        assert check_audio_pipe(fifo, AUDIO_PIPE_SIZE) == (200_000, AUDIO_PIPE_SIZE, 0)
     finally:
         os.close(writer)
         os.close(reader)

@@ -18,11 +18,28 @@ import re
 import time
 from dataclasses import dataclass, field
 
-# how often the fill level of the audio pipe is sampled, and how often it is reported
+# the capacity the audio pipe is enlarged to (the Linux default is 64 KiB, at 48 kHz/32 bit
+# only about 170 ms of audio). 1 MiB is what an unprivileged process may set by default
+# (/proc/sys/fs/pipe-max-size).
+AUDIO_PIPE_SIZE = 1024 * 1024
+# how often the audio pipe is checked (and enlarged), and how often its fill level is reported
 PIPE_SAMPLE_INTERVAL = 0.5
 PIPE_REPORT_INTERVAL = 10.0
-# a pipe this full is about to block shairport-sync
+# a pipe this full makes shairport-sync wait
 PIPE_FULL_FRACTION = 0.9
+# after a stream starts, shairport-sync writes faster than Music Assistant reads for a
+# moment: a full pipe in this time is counted, but not warned about
+STREAM_START_GRACE = 10.0
+
+# the line shairport-sync prints with the first audio of a stream
+# e.g. 'Connection 1: AirPlay 2 Realtime playback. Source: ...' (not "Playback stopped")
+_STREAM_START = re.compile(r"^Connection \d+: .*\w playback\.")
+
+
+def is_stream_start(message: str) -> bool:
+    """Return whether a shairport-sync log message marks the first audio of a stream."""
+    return bool(_STREAM_START.search(message))
+
 
 # the counters of a statistics line that count up during a session
 COUNTER_COLUMNS = ("Missing", "Late", "Too Late", "Resend Reqs")
@@ -136,20 +153,29 @@ class PipeFillWindow:
     minimum: int | None = None
     maximum: int = 0
     full_samples: int = 0
+    # full samples in the first seconds of a stream (STREAM_START_GRACE): expected, no warning
+    start_full_samples: int = 0
     started: float = field(default_factory=time.monotonic)
 
-    def add(self, filled: int, capacity: int) -> None:
-        """Add a sample: the bytes in the pipe and its capacity."""
+    def add(self, filled: int, capacity: int, *, stream_starting: bool = False) -> None:
+        """
+        Add a sample: the bytes in the pipe and its capacity.
+
+        :param stream_starting: The sample falls in the first seconds of a stream.
+        """
         self.capacity = capacity
         self.samples += 1
         self.minimum = filled if self.minimum is None else min(self.minimum, filled)
         self.maximum = max(self.maximum, filled)
         if capacity and filled >= capacity * PIPE_FULL_FRACTION:
-            self.full_samples += 1
+            if stream_starting:
+                self.start_full_samples += 1
+            else:
+                self.full_samples += 1
 
     @property
     def ran_full(self) -> bool:
-        """Return whether the pipe was (nearly) full in any sample."""
+        """Return whether the pipe was (nearly) full outside the start of a stream."""
         return self.full_samples > 0
 
     def describe(self, bytes_per_second: int) -> str:
@@ -169,6 +195,8 @@ class PipeFillWindow:
         )
         if self.ran_full:
             text += f", full in {self.full_samples} of {self.samples} samples"
+        if self.start_full_samples:
+            text += f", full at the stream start in {self.start_full_samples}"
         return text
 
 
@@ -186,7 +214,10 @@ class SessionDiagnostics:
     trouble_lines: int = 0
     empty_intervals: int = 0
     pipe_full_samples: int = 0
+    pipe_start_full_samples: int = 0
     pipe_samples: int = 0
+    # audio dropped as too late since the last pipe report, which consumes it
+    too_late_since_pipe_report: float = 0.0
     pipe_max: int = 0
     pipe_capacity: int = 0
 
@@ -208,6 +239,8 @@ class SessionDiagnostics:
             self.counters[name] = self.counters.get(name, 0.0) + increase
             if increase > 0:
                 increased[name] = increase
+                if name == "Too Late":
+                    self.too_late_since_pipe_report += increase
         for name, attribute in (
             ("Min Buffer Size", "min_buffer_size"),
             ("Min Buffers", "min_buffers"),
@@ -235,6 +268,7 @@ class SessionDiagnostics:
         """Take the fill levels of the audio pipe of a report interval."""
         self.pipe_samples += window.samples
         self.pipe_full_samples += window.full_samples
+        self.pipe_start_full_samples += window.start_full_samples
         self.pipe_max = max(self.pipe_max, window.maximum)
         self.pipe_capacity = window.capacity or self.pipe_capacity
 
@@ -260,4 +294,18 @@ class SessionDiagnostics:
                 f"pipe max {self.pipe_max / 1024:.0f} of {self.pipe_capacity / 1024:.0f} KiB "
                 f"({ms:.0f} ms), full in {self.pipe_full_samples} of {self.pipe_samples} samples"
             )
+            if self.pipe_start_full_samples:
+                parts[-1] += f" (+{self.pipe_start_full_samples} at stream starts)"
         return ", ".join(parts)
+
+
+def describe_full_pipe(too_late: float) -> str:
+    """
+    Return what a full audio pipe meant, for the warning.
+
+    :param too_late: How much audio shairport-sync dropped as too late meanwhile.
+    """
+    text = "audio pipe ran full: Music Assistant fell behind, shairport-sync had to wait"
+    if too_late > 0:
+        text += f" and dropped audio (too late +{int(too_late)})"
+    return text

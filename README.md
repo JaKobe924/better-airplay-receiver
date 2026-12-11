@@ -136,7 +136,8 @@ der Ursachensuche hilft. Alle Zeilen beginnen mit dem Namen des Empfängers in e
 | `[…] audio problems since the last statistics: missing +4, …` (Warnung) | Pakete vom iPhone fehlten oder kamen zu spät, meist WLAN |
 | `[…] shairport-sync: …` (Warnung) | shairport-sync hat Ton verworfen oder nichts empfangen |
 | `[…] audio pipe: min … max … of …` | Füllstand der Pipe zu Music Assistant, alle 10 s |
-| `[…] audio pipe: … full …` (Warnung) | Music Assistant liest zu langsam, shairport-sync blockiert und verwirft Ton |
+| `[…] audio pipe ran full: … had to wait` (Warnung) | Music Assistant kam nicht hinterher, shairport-sync musste warten (knapp, meist noch nicht hörbar) |
+| `[…] audio pipe ran full: … and dropped audio` (Warnung) | dabei ging Ton verloren (`Too Late` stieg): ein hörbarer Aussetzer |
 | `[…] session summary: …` | Zusammenfassung am Ende jeder Sitzung |
 
 So lässt sich die Ursache eingrenzen:
@@ -144,15 +145,20 @@ So lässt sich die Ursache eingrenzen:
 - **Fehlende oder späte Pakete:** Der Ton kommt schon lückenhaft vom iPhone an (WLAN, Abstand
   zum Router, 2,4 GHz). Host per LAN anbinden, iPhone näher an den Router.
 - **Pipe läuft voll:** Music Assistant oder der Lautsprecher kommt nicht hinterher (CPU-Last,
-  langsamer Player-Stream). Die Pipe fasst unter Linux normal 64 KiB, bei AirPlay 2
-  (48 kHz, 32 Bit) also nur etwa 170 ms Ton.
+  langsamer Player-Stream). Das Plugin vergrößert die Pipe ab 0.8.2 auf 1 MiB (bei AirPlay 2
+  etwa 2,7 s Ton statt der üblichen 64 KiB / 170 ms). Läuft sie trotzdem voll, hängt Music
+  Assistant über Sekunden.
 - **Beides unauffällig, trotzdem Stottern:** Dann liegt es hinter Music Assistant, beim
   Player oder seinem Netzwerk. Gegenprobe: dieselbe Musik direkt aus Music Assistant auf den
   Lautsprecher spielen.
 
 Shairport-sync gibt am Pipe-Ausgang nur einen Teil seiner Statistik aus; bei AirPlay 2
 „Buffered“ (Apple Music) ist es vor allem der minimale Pufferstand (`Min Buffer Size`).
-Die Diagnose erzeugt viele Log-Zeilen; danach wieder ausschalten.
+In den ersten 10 Sekunden eines Streams schreibt shairport-sync schneller, als Music
+Assistant liest; eine volle Pipe in dieser Zeit wird nur in der Zusammenfassung gezählt
+(`at stream starts`), nicht gewarnt. Die Konfiguration, die shairport-sync beim Start
+ausgibt, steht nur auf der Log-Stufe „debug“. Die Diagnose erzeugt viele Log-Zeilen; danach
+wieder ausschalten.
 
 ## Wie AirPlay 2 funktioniert
 

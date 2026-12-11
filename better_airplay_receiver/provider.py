@@ -75,12 +75,16 @@ from zeroconf.asyncio import AsyncServiceInfo
 from .compat import get_source_session, refresh_source, update_source_metadata
 from .dacp import DacpError, DacpRemote
 from .diagnostics import (
+    AUDIO_PIPE_SIZE,
     PIPE_REPORT_INTERVAL,
     PIPE_SAMPLE_INTERVAL,
+    STREAM_START_GRACE,
     PipeFillWindow,
     SessionDiagnostics,
     StatisticsParser,
+    describe_full_pipe,
     format_statistics,
+    is_stream_start,
     is_trouble_line,
     strip_log_prefix,
 )
@@ -232,11 +236,17 @@ class _ReceiverDaemon:
     remote_pipe: AsyncNamedPipeWriter | None = None
     # the current session is AirPlay 2 (stream type "Realtime" or "Buffered")
     airplay2_session: bool = False
-    # diagnostics (setting "diagnostics"): shairport-sync's statistics, the current session
-    # and the task that samples the fill level of the audio pipe
+    # during a session: the task that enlarges the audio pipe and samples its fill level
+    pipe_task: asyncio.Task[None] | None = None
+    # the audio pipe could not be enlarged (warned once)
+    pipe_enlarge_failed: bool = False
+    # diagnostics (setting "diagnostics"): shairport-sync's statistics and the current session
     stats_parser: StatisticsParser = field(default_factory=StatisticsParser)
     session_diagnostics: SessionDiagnostics | None = None
-    pipe_monitor_task: asyncio.Task[None] | None = None
+    # shairport-sync prints its configuration until its first session (logged at DEBUG)
+    shairport_starting: bool = True
+    # when the current stream had its first audio (shairport-sync's "Connection n: ...")
+    stream_started_at: float = 0.0
 
     def cover_art_path(self, img_hash: str) -> str:
         """
@@ -925,7 +935,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         daemon.stop_called = True
         # before the awaits below, so no waiting start can be spawned meanwhile
         self._stop_waiting(daemon)
-        self._end_diagnostics_session(daemon)
+        self._end_session_tasks(daemon)
 
         # a pending stop or deferred start must not wake after the teardown and
         # act on the replaced daemon's session; cancel BOTH before awaiting either
@@ -1022,6 +1032,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 "--configfile",
                 daemon.config_file,
             ]
+            daemon.shairport_starting = True
             daemon.shairport_proc = shairport = AsyncProcess(
                 args, stderr=True, name=f"shairport-sync[{daemon.airplay_name}]"
             )
@@ -1127,7 +1138,8 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         Log a line of shairport-sync while diagnostics are on.
 
         Statistics lines are logged in a compact form, lines and counters that point at
-        dropped, missing or late audio as warnings, everything else at INFO.
+        dropped, missing or late audio as warnings. The configuration shairport-sync prints
+        when it starts goes to DEBUG, everything else to INFO.
         """
         message = strip_log_prefix(line)
         if not message:
@@ -1148,26 +1160,32 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         if daemon.stats_parser.headings and " | " in message:
             # the heading line of the statistics
             return
+        if is_stream_start(message):
+            daemon.shairport_starting = False
+            daemon.stream_started_at = time.monotonic()
         session = daemon.session_diagnostics
         trouble = session.add_message(message) if session else is_trouble_line(message)
         if trouble:
             self.logger.warning("[%s] shairport-sync: %s", name, message)
+        elif daemon.shairport_starting:
+            self.logger.debug("[%s] shairport-sync: %s", name, message)
         else:
             self.logger.info("[%s] shairport-sync: %s", name, message)
 
-    def _start_diagnostics_session(self, daemon: _ReceiverDaemon) -> None:
-        """Begin the diagnostics of an AirPlay session: its summary and the pipe sampling."""
-        if not self._diagnostics:
-            return
-        self._end_diagnostics_session(daemon)
-        daemon.session_diagnostics = SessionDiagnostics()
-        daemon.pipe_monitor_task = self.mass.create_task(self._monitor_audio_pipe(daemon))
+    def _start_session_tasks(self, daemon: _ReceiverDaemon) -> None:
+        """Begin a session: enlarge the audio pipe and, with diagnostics on, observe it."""
+        self._end_session_tasks(daemon)
+        daemon.shairport_starting = False
+        daemon.stream_started_at = time.monotonic()
+        if self._diagnostics:
+            daemon.session_diagnostics = SessionDiagnostics()
+        daemon.pipe_task = self.mass.create_task(self._watch_audio_pipe(daemon))
 
-    def _end_diagnostics_session(self, daemon: _ReceiverDaemon) -> None:
-        """End the diagnostics of an AirPlay session and log its summary."""
-        if daemon.pipe_monitor_task is not None:
-            daemon.pipe_monitor_task.cancel()
-            daemon.pipe_monitor_task = None
+    def _end_session_tasks(self, daemon: _ReceiverDaemon) -> None:
+        """End a session: stop watching the audio pipe and log the diagnostics summary."""
+        if daemon.pipe_task is not None:
+            daemon.pipe_task.cancel()
+            daemon.pipe_task = None
         session, daemon.session_diagnostics = daemon.session_diagnostics, None
         if session is not None:
             self.logger.info(
@@ -1176,20 +1194,47 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 session.summary(pipe_bytes_per_second(self._airplay2)),
             )
 
-    async def _monitor_audio_pipe(self, daemon: _ReceiverDaemon) -> None:
+    async def _watch_audio_pipe(self, daemon: _ReceiverDaemon) -> None:
         """
-        Sample how full the audio pipe between shairport-sync and Music Assistant is.
+        Keep the audio pipe between shairport-sync and Music Assistant large, and observe it.
 
-        A pipe that runs full means Music Assistant reads more slowly than shairport-sync
-        writes: shairport-sync then blocks and has to drop audio, which stutters.
+        A pipe holds 64 KiB by default, at 48 kHz/32 bit only about 170 ms of audio: when
+        Music Assistant falls behind for longer, shairport-sync has to wait and may drop
+        audio. The pipe is enlarged to AUDIO_PIPE_SIZE whenever it is open (its size is
+        lost when both ends close). With diagnostics on, its fill level is reported.
         """
         bytes_per_second = pipe_bytes_per_second(self._airplay2)
         window = PipeFillWindow()
         try:
             while True:
                 await asyncio.sleep(PIPE_SAMPLE_INTERVAL)
-                if (sample := sample_pipe_fill(daemon.audio_pipe.path)) is not None:
-                    window.add(*sample)
+                sample = check_audio_pipe(daemon.audio_pipe.path, AUDIO_PIPE_SIZE)
+                if sample is None:
+                    continue
+                filled, capacity, enlarged_from = sample
+                if enlarged_from:
+                    self.logger.debug(
+                        "[%s] audio pipe enlarged from %d to %d KiB",
+                        daemon.airplay_name,
+                        enlarged_from // 1024,
+                        capacity // 1024,
+                    )
+                elif capacity < AUDIO_PIPE_SIZE and not daemon.pipe_enlarge_failed:
+                    daemon.pipe_enlarge_failed = True
+                    self.logger.warning(
+                        "Could not enlarge the audio pipe of '%s' (%d KiB, system limit in "
+                        "/proc/sys/fs/pipe-max-size?)",
+                        daemon.airplay_name,
+                        capacity // 1024,
+                    )
+                if daemon.session_diagnostics is None:
+                    continue
+                window.add(
+                    filled,
+                    capacity,
+                    stream_starting=time.monotonic() - daemon.stream_started_at
+                    < STREAM_START_GRACE,
+                )
                 if time.monotonic() - window.started >= PIPE_REPORT_INTERVAL:
                     self._report_pipe_window(daemon, window, bytes_per_second)
                     window = PipeFillWindow()
@@ -1201,15 +1246,16 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         self, daemon: _ReceiverDaemon, window: PipeFillWindow, bytes_per_second: int
     ) -> None:
         """Log the fill levels of the audio pipe of one report interval."""
-        if not window.samples:
+        session = daemon.session_diagnostics
+        if not window.samples or session is None:
             return
-        if daemon.session_diagnostics is not None:
-            daemon.session_diagnostics.add_pipe_window(window)
+        session.add_pipe_window(window)
+        too_late, session.too_late_since_pipe_report = session.too_late_since_pipe_report, 0.0
         if window.ran_full:
             self.logger.warning(
-                "[%s] audio pipe: %s: Music Assistant reads more slowly than shairport-sync "
-                "writes, so shairport-sync blocks and drops audio",
+                "[%s] %s (%s)",
                 daemon.airplay_name,
+                describe_full_pipe(too_late),
                 window.describe(bytes_per_second),
             )
         else:
@@ -1714,10 +1760,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             return
         daemon.client_active = active
         if active:
-            self._start_diagnostics_session(daemon)
+            self._start_session_tasks(daemon)
         else:
             daemon.last_sender_volume = daemon.last_volume_sent = None
-            self._end_diagnostics_session(daemon)
+            self._end_session_tasks(daemon)
         self._refresh_source_caps(daemon)
 
     def _handle_volume_change(self, daemon: _ReceiverDaemon, volume: int) -> None:
@@ -1901,25 +1947,36 @@ def latency_config_entries() -> tuple[ConfigEntry, ...]:
     )
 
 
-def sample_pipe_fill(path: str) -> tuple[int, int] | None:
+def check_audio_pipe(path: str, size: int) -> tuple[int, int, int] | None:
     """
-    Return how many bytes wait in a named pipe, and its capacity (Linux only).
+    Enlarge a named pipe to a size, and return how full it is (Linux only).
 
     Opens the pipe for reading without blocking and closes it again at once, without reading
     from it. Never for writing: Music Assistant's reader waits for a writer when it opens the
     pipe, and would take a writer that comes and goes as the end of the stream.
 
-    :return: The bytes in the pipe and its capacity, or None when that can't be read.
+    :param path: The named pipe.
+    :param size: The capacity to enlarge it to, if it is smaller.
+    :return: The bytes in the pipe, its capacity and the capacity it was enlarged from (0
+        when it was not), or None when the pipe can't be read.
     """
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
         return None
     try:
-        filled = struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0"))[0]
         capacity = fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ)
+        enlarged_from = 0
+        if capacity < size:
+            try:
+                new_capacity = fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, size)
+            except OSError:
+                pass
+            else:
+                enlarged_from, capacity = capacity, new_capacity
+        filled = struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0"))[0]
     except (OSError, AttributeError):
         return None
     finally:
         os.close(fd)
-    return filled, capacity
+    return filled, capacity, enlarged_from

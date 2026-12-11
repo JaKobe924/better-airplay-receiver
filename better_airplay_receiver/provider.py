@@ -1905,13 +1905,14 @@ def sample_pipe_fill(path: str) -> tuple[int, int] | None:
     """
     Return how many bytes wait in a named pipe, and its capacity (Linux only).
 
-    Opens the pipe for writing without blocking, which only works while it has a reader,
-    and closes it again at once. Used while shairport-sync holds the pipe open itself.
+    Opens the pipe for reading without blocking and closes it again at once, without reading
+    from it. Never for writing: Music Assistant's reader waits for a writer when it opens the
+    pipe, and would take a writer that comes and goes as the end of the stream.
 
     :return: The bytes in the pipe and its capacity, or None when that can't be read.
     """
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
         return None
     try:

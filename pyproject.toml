@@ -1,6 +1,6 @@
 [project]
 name = "better-airplay-receiver"
-version = "0.8.0"
+version = "0.8.1"
 description = "AirPlay 1 receiver plugin with adjustable latency for Music Assistant"
 license = "Apache-2.0"
 requires-python = ">=3.13"

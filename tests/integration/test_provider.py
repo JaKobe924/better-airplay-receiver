@@ -132,16 +132,37 @@ async def test_stream_type_item() -> None:
 
 
 async def test_sample_pipe_fill(tmp_path: pathlib.Path) -> None:
-    """The fill level of a pipe with a reader is read; without a reader there is none."""
+    """The fill level of a pipe is read, and the measurement does not wake a waiting reader."""
+    import threading  # noqa: PLC0415
+
     from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
         sample_pipe_fill,
     )
 
     fifo = str(tmp_path / "audio")
     os.mkfifo(fifo)
-    assert sample_pipe_fill(fifo) is None
+    assert sample_pipe_fill(str(tmp_path / "missing")) is None
+
+    # Music Assistant's ffmpeg opens the pipe for reading and waits for shairport-sync to
+    # open it for writing: a measurement must not end that wait (it would read end-of-file)
+    opened = threading.Event()
+
+    def _reader() -> None:
+        fd = os.open(fifo, os.O_RDONLY)
+        opened.set()
+        os.close(fd)
+
+    thread = threading.Thread(target=_reader, daemon=True)
+    thread.start()
+    for _ in range(3):
+        assert sample_pipe_fill(fifo) is not None
+    thread.join(0.3)
+    assert not opened.is_set(), "the measurement woke the waiting reader"
+
+    writer = os.open(fifo, os.O_WRONLY)  # shairport-sync opens the pipe
+    thread.join(2)
+    assert opened.is_set()
     reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
-    writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
     try:
         os.write(writer, b"\0" * 4096)
         sample = sample_pipe_fill(fifo)

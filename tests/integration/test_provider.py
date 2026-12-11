@@ -157,8 +157,10 @@ async def test_check_audio_pipe(tmp_path: pathlib.Path) -> None:
 
     thread = threading.Thread(target=_reader, daemon=True)
     thread.start()
-    for _ in range(3):
-        assert check_audio_pipe(fifo, AUDIO_PIPE_SIZE) is not None
+    samples = [check_audio_pipe(fifo, AUDIO_PIPE_SIZE) for _ in range(3)]
+    # the pipe is enlarged already while the reader waits, and keeps its size
+    assert all(sample is not None and sample[1] == AUDIO_PIPE_SIZE for sample in samples)
+    assert any(sample is not None and sample[2] == 65536 for sample in samples)
     thread.join(0.3)
     assert not opened.is_set(), "checking the pipe woke the waiting reader"
 
@@ -167,14 +169,11 @@ async def test_check_audio_pipe(tmp_path: pathlib.Path) -> None:
     assert opened.is_set()
     reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        # a pipe opened anew starts at the default size and is enlarged once
-        sample = check_audio_pipe(fifo, AUDIO_PIPE_SIZE)
-        assert sample is not None
-        _filled, capacity, enlarged_from = sample
-        assert enlarged_from == 65536
-        assert capacity == AUDIO_PIPE_SIZE
+        # the stream opens the same, already enlarged pipe
+        assert check_audio_pipe(fifo, AUDIO_PIPE_SIZE) == (0, AUDIO_PIPE_SIZE, 0)
         # more than the default capacity now fits without blocking
-        os.write(writer, b"\0" * 200_000)
+        os.set_blocking(writer, False)
+        assert os.write(writer, b"\0" * 200_000) == 200_000
         assert check_audio_pipe(fifo, AUDIO_PIPE_SIZE) == (200_000, AUDIO_PIPE_SIZE, 0)
     finally:
         os.close(writer)

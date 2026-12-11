@@ -1,0 +1,259 @@
+"""
+The rooms of an AirPlay sender as a temporary group (setting "group_rooms").
+
+Runs the provider's grouping against a stand-in for Music Assistant's player controller,
+which records what the plugin asks of it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import pathlib
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from music_assistant_models.enums import PlayerType
+
+GROUP = PlayerType.GROUP
+PLAYER = PlayerType.PLAYER
+
+
+class FakePlayers:
+    """Music Assistant's player controller, as far as the grouping uses it."""
+
+    def __init__(self, players: dict[str, SimpleNamespace]) -> None:
+        self.players = players
+        self.calls: list[tuple[Any, ...]] = []
+        self.created = 0
+
+    def __iter__(self):
+        return iter(self.players.values())
+
+    def resolve_player_id(self, player_id: str) -> str:
+        return player_id
+
+    def get_player(self, player_id: str) -> SimpleNamespace | None:
+        return self.players.get(player_id)
+
+    async def create_group_player(
+        self, provider: str, name: str, members: list[str], dynamic: bool
+    ) -> SimpleNamespace:
+        self.created += 1
+        player_id = f"syncgroup_{self.created}"
+        group = SimpleNamespace(
+            player_id=player_id,
+            name=name,
+            type=GROUP,
+            static_group_members=list(members),
+            group_members=list(members),
+        )
+        self.players[player_id] = group
+        self.calls.append(("create", provider, name, tuple(members), dynamic))
+        return group
+
+    async def cmd_set_members(
+        self,
+        target_player: str,
+        player_ids_to_add: list[str] | None = None,
+        player_ids_to_remove: list[str] | None = None,
+    ) -> None:
+        self.calls.append(
+            (
+                "members",
+                target_player,
+                tuple(player_ids_to_add or ()),
+                tuple(player_ids_to_remove or ()),
+            )
+        )
+
+    async def remove_group_player(self, player_id: str) -> None:
+        self.players.pop(player_id, None)
+        self.calls.append(("remove", player_id))
+
+    async def cmd_stop(self, player_id: str) -> None:
+        self.calls.append(("stop", player_id))
+
+
+def _player(
+    player_id: str, kind: PlayerType = PLAYER, members: list[str] | None = None
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        player_id=player_id,
+        name=player_id,
+        type=kind,
+        static_group_members=members or [],
+        group_members=members or [],
+    )
+
+
+def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
+    return SimpleNamespace(
+        player_id=player_id,
+        airplay_name=f"{player_id} | Music Assistant",
+        client_active=True,
+        client_active_since=since,
+        stop_called=False,
+        remote=SimpleNamespace(client_ip=client_ip, dacp_id=None, sender_name="Test"),
+        sender_key=None,
+        follower=False,
+        active_player_id=None,
+        in_use_by_player=None,
+        pending_start_task=None,
+        stream_started_at=0.0,
+        backlog=None,
+    )
+
+
+@pytest.fixture
+def plugin(tmp_path: pathlib.Path) -> Any:
+    """The provider, with a stand-in for Music Assistant and recorded playback starts."""
+    from music_assistant.providers.better_airplay_receiver import provider  # noqa: PLC0415
+    from music_assistant.providers.better_airplay_receiver.grouping import (  # noqa: PLC0415
+        GroupStore,
+    )
+
+    # the room "diele" is a group player of one speaker, as in Music Assistant setups
+    # that sync a room's speakers; the others are speakers themselves
+    players = FakePlayers(
+        {
+            "diele": _player("diele", GROUP, ["diele_speaker"]),
+            "diele_speaker": _player("diele_speaker"),
+            "wohnzimmer": _player("wohnzimmer"),
+            "schlafzimmer": _player("schlafzimmer"),
+        }
+    )
+    instance = object.__new__(provider.BetterAirPlayReceiverProvider)
+    instance.mass = SimpleNamespace(
+        players=players,
+        providers=[SimpleNamespace(domain="sync_group", instance_id="sync_group")],
+        create_task=asyncio.ensure_future,
+    )
+    instance.logger = SimpleNamespace(
+        info=lambda *a: None, warning=lambda *a: None, debug=lambda *a: None
+    )
+    instance._group_rooms = True
+    instance._senders = {}
+    instance._daemons = {}
+    instance._unload_called = False
+    instance._warned_no_sync_group = False
+    instance._group_store = GroupStore(str(tmp_path / "groups.json"))
+    instance.started = []
+
+    async def _start_playback(daemon: SimpleNamespace, player_id: str) -> None:
+        instance.started.append((daemon.player_id, player_id))
+        daemon.in_use_by_player = player_id
+
+    instance._start_playback = _start_playback
+    instance._on_stream_start = lambda daemon: None
+    return instance
+
+
+def _add(plugin: Any, daemon: SimpleNamespace) -> SimpleNamespace:
+    plugin._daemons[daemon.player_id] = daemon
+    return daemon
+
+
+async def test_one_room_plays_on_its_own(plugin: Any) -> None:
+    _add(plugin, _daemon("schlafzimmer", "10.0.0.2", 1.0))
+    await plugin._apply_rooms()
+    assert plugin.started == [("schlafzimmer", "schlafzimmer")]
+    assert plugin.mass.players.calls == []
+
+
+async def test_rooms_of_one_device_play_as_its_group(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    wohnzimmer = _add(plugin, _daemon("wohnzimmer", "10.0.0.1", 1.001))
+    await plugin._apply_rooms()
+    players = plugin.mass.players
+    # the speakers of the rooms, not the group player of a room
+    assert players.calls == [
+        ("create", "sync_group", "Test AirPlay", ("diele_speaker", "wohnzimmer"), True)
+    ]
+    assert plugin.started == [("diele", "syncgroup_1")]
+    assert (diele.follower, wohnzimmer.follower) == (False, True)
+    assert "syncgroup_1" in plugin._group_store.load()
+    # each room's volume goes to its own room
+    assert plugin._volume_player(wohnzimmer) == "wohnzimmer"
+    assert plugin._volume_player(diele) == "diele"
+
+
+async def test_two_devices_get_their_own_groups(plugin: Any) -> None:
+    _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    _add(plugin, _daemon("wohnzimmer", "10.0.0.1", 1.0))
+    _add(plugin, _daemon("schlafzimmer", "10.0.0.2", 1.0))
+    await plugin._apply_rooms()
+    assert ("diele", "syncgroup_1") in plugin.started
+    assert ("schlafzimmer", "schlafzimmer") in plugin.started
+    assert plugin.mass.players.created == 1
+
+
+async def test_a_room_joins_and_leaves(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    assert plugin.started == [("diele", "diele")]
+
+    # Wohnzimmer is added on the iPhone: the group is made, Diele's audio moves to it
+    wohnzimmer = _add(plugin, _daemon("wohnzimmer", "10.0.0.1", 5.0))
+    await plugin._apply_rooms()
+    assert plugin.started[-1] == ("diele", "syncgroup_1")
+
+    # Schlafzimmer is added too: only the members change
+    _add(plugin, _daemon("schlafzimmer", "10.0.0.1", 9.0))
+    await plugin._apply_rooms()
+    assert plugin.mass.players.calls[-1] == ("members", "syncgroup_1", ("schlafzimmer",), ())
+    assert plugin.started[-1] == ("diele", "syncgroup_1")
+
+    # Diele, the leader, is deselected: Wohnzimmer's audio takes over on the group
+    diele.client_active = False
+    del plugin._daemons["diele"]
+    await plugin._apply_rooms()
+    assert plugin.started[-1] == ("wohnzimmer", "syncgroup_1")
+    assert wohnzimmer.follower is False
+    assert plugin.mass.players.calls[-1] == ("members", "syncgroup_1", (), ("diele_speaker",))
+
+    # down to Wohnzimmer: it plays on its own player, the group is removed
+    plugin._daemons["schlafzimmer"].client_active = False
+    await plugin._apply_rooms()
+    assert plugin.started[-1] == ("wohnzimmer", "wohnzimmer")
+    assert plugin.mass.players.calls[-1] == ("remove", "syncgroup_1")
+    assert plugin._group_store.load() == {}
+
+
+async def test_the_end_of_a_device_removes_its_group(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    wohnzimmer = _add(plugin, _daemon("wohnzimmer", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    diele.client_active = wohnzimmer.client_active = False
+    await plugin._apply_rooms()
+    assert plugin.mass.players.calls[-2:] == [("stop", "syncgroup_1"), ("remove", "syncgroup_1")]
+    assert plugin._senders == {}
+
+
+async def test_without_sync_groups_the_rooms_play_apart(plugin: Any) -> None:
+    plugin.mass.providers = []
+    _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    _add(plugin, _daemon("wohnzimmer", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    assert sorted(plugin.started) == [("diele", "diele"), ("wohnzimmer", "wohnzimmer")]
+
+
+async def test_leftover_groups_are_removed(plugin: Any) -> None:
+    players = plugin.mass.players
+    players.players["syncgroup_old"] = _player("syncgroup_old", GROUP)
+    players.players["users_group"] = _player("users_group", GROUP)
+    plugin._group_store.add("syncgroup_old")
+    await plugin._remove_leftover_groups(wait=False)
+    assert players.calls == [("remove", "syncgroup_old")]
+    assert "users_group" in players.players
+    assert plugin._group_store.load() == {}
+
+
+async def test_group_rooms_entry() -> None:
+    """The setting is offered and off by default."""
+    from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
+        latency_config_entries,
+    )
+
+    entry = next(e for e in latency_config_entries() if e.key == "group_rooms")
+    assert entry.default_value is False

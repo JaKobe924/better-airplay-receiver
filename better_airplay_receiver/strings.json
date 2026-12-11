@@ -43,6 +43,10 @@
     "diagnostics": {
       "label": "Diagnostics (audio dropouts)",
       "description": "Advanced: writes what helps find the cause of stuttering to the Music Assistant log, per receiver: the statistics of shairport-sync (missing, late and too late packets, resend requests, buffer levels), its messages about dropped audio, every 10 s how full the audio pipe to Music Assistant is, and a summary at the end of each session. Problems are logged as warnings. Produces a lot of log output: switch it off again afterwards. Saving restarts the receivers."
+    },
+    "group_rooms": {
+      "label": "Group rooms of one device",
+      "description": "When an iPhone, iPad or Mac plays to several of these rooms at once, they play as a temporary group in Music Assistant, named after the device (e.g. \"Jakobs iPhone AirPlay\"). Music Assistant keeps the speakers of the group in sync, with the audio of one room; the volume slider of each room still sets that room. One room plays on its own player as before. Each device gets its own group, so several people can listen in different rooms. The group is removed when the device stops; adding or removing a room while playing makes a short gap. Needs the \"Sync Group Player\" provider."
     }
   },
   "manifest": {

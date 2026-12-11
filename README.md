@@ -62,6 +62,24 @@ Im Log von Music Assistant steht dann
 Lautstärkeregler. AirPlay 2 hält die Räume synchron. Jeder Raum lässt sich auch zur Home-App
 hinzufügen.
 
+**Räume eines Geräts gruppieren** (Einstellung, standardmäßig aus): Wählt ein iPhone mehrere
+Räume, legt das Plugin in Music Assistant eine vorübergehende Gruppe an, benannt nach dem Gerät
+(„Jakobs iPhone AirPlay“). Auf ihr spielt der Ton eines Raums, und Music Assistant hält die
+Lautsprecher synchron; der Ton der anderen Räume wird nicht benutzt. Ein einzelner Raum spielt
+wie bisher direkt auf seinem Player.
+
+- Jedes Gerät bekommt seine eigene Gruppe: Du hörst in Diele und Wohnzimmer, jemand anderes im
+  Schlafzimmer, ohne dass sich etwas in die Quere kommt. Ein Raum gehört immer nur einem Gerät.
+- Der Lautstärkeregler jedes Raums am iPhone stellt weiter diesen Raum ein.
+- Einen Raum während der Wiedergabe dazu- oder abwählen ändert die Gruppe; das gibt eine kurze
+  Lücke, ebenso der Wechsel von einem Raum auf mehrere und zurück.
+- Hört das Gerät auf, wird die Gruppe gelöscht. Gruppen, die ein Absturz oder Neustart
+  übrig lässt, löscht das Plugin beim nächsten Start; Gruppen, die du selbst angelegt hast,
+  fasst es nie an.
+- Ist ein Raum in Music Assistant selbst eine Gruppe, kommen ihre Lautsprecher in die
+  Gruppe des Geräts. Braucht den Anbieter „Sync Group Player“; Lautsprecher, die Music
+  Assistant nicht zusammen abspielen kann, spielen getrennt.
+
 **Steuerung:** Solange ein iPhone streamt, zeigt Music Assistant an diesem Player die Knöpfe
 Play/Pause, Weiter und Zurück. Sie steuern die Wiedergabe auf dem iPhone, zum Beispiel in
 Apple Music. Pausiert das iPhone, zeigt der Player sofort „pausiert“.
@@ -94,6 +112,7 @@ Werte in kleinen Schritten (z. B. 20 ms) ändern, bis die Räume gleichzeitig kl
 | Lautstärke an den Sender zurückgeben | `sync_volume_to_sender` | an/aus | an | Player-Lautstärke → Regler am iPhone |
 | Feste AirPlay-Latenz (ms) *(erweitert)* | `fixed_latency_ms` | 0, 100 … 7600 | 0 = Latenz des Senders | nur AirPlay 1 |
 | Sitzungsende nach Stille (s) *(erweitert)* | `active_state_timeout` | 1 … 60 | 10 | → `sessioncontrol.active_state_timeout` |
+| Räume eines Geräts gruppieren | `group_rooms` | an/aus | aus | mehrere Räume eines iPhones als vorübergehende Gruppe, siehe [Benutzung](#benutzung) |
 | Diagnose (Aussetzer) *(erweitert)* | `diagnostics` | an/aus | aus | siehe [Stottern untersuchen](#stottern-untersuchen) |
 
 Beim Speichern lädt Music Assistant das Plugin neu. Eine laufende AirPlay-Sitzung bricht dabei
@@ -293,6 +312,7 @@ better_airplay_receiver/      ← der Provider (Ordnername = Domain)
 │                             Ports, Versionsprüfung, Befehle der Steuer-Pipe (unit-getestet)
 ├── metadata.py               Parser für die Metadaten-Pipe von shairport-sync
 ├── diagnostics.py            Diagnose: Statistik, Pipe-Füllstand, Sitzungszusammenfassung
+├── grouping.py               Gruppen der Räume eines Geräts: Namen, Leader, Aufräumliste
 ├── dacp.py                   Fernsteuerung von AirPlay-1-Sendern (DACP über HTTP)
 ├── compat.py                 passt Aufrufe an die API der laufenden MA-Version an
 ├── helpers.py                findet shairport-sync, lädt und prüft das AirPlay-2-Paket

@@ -43,6 +43,10 @@
     "diagnostics": {
       "label": "Diagnose (Aussetzer)",
       "description": "Erweitert: schreibt pro Empfänger ins Log von Music Assistant, was bei der Suche nach der Ursache von Stottern hilft: die Statistik von shairport-sync (fehlende, späte und zu späte Pakete, Wiederholungsanfragen, Pufferstände), seine Meldungen zu verworfenem Ton, alle 10 s den Füllstand der Audio-Pipe zu Music Assistant und am Ende jeder Sitzung eine Zusammenfassung. Probleme erscheinen als Warnung. Erzeugt viele Log-Zeilen, danach wieder ausschalten. Speichern startet die Empfänger neu."
+    },
+    "group_rooms": {
+      "label": "Räume eines Geräts gruppieren",
+      "description": "Spielt ein iPhone, iPad oder Mac gleichzeitig auf mehrere dieser Räume, spielen sie als vorübergehende Gruppe in Music Assistant, benannt nach dem Gerät (z. B. „Jakobs iPhone AirPlay“). Music Assistant hält die Lautsprecher der Gruppe synchron, mit dem Ton eines Raums; der Lautstärkeregler jedes Raums stellt weiter diesen Raum ein. Ein einzelner Raum spielt wie bisher auf seinem eigenen Player. Jedes Gerät bekommt seine eigene Gruppe, so können mehrere Leute in verschiedenen Räumen hören. Die Gruppe wird gelöscht, wenn das Gerät aufhört; einen Raum während der Wiedergabe dazu- oder abwählen gibt eine kurze Lücke. Braucht den Anbieter „Sync Group Player“."
     }
   },
   "manifest": {

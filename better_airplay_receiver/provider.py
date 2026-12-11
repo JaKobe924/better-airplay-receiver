@@ -51,6 +51,7 @@ from music_assistant_models.enums import (
     EventType,
     ImageType,
     MediaType,
+    PlayerType,
     ProviderFeature,
     SourceControl,
     StreamType,
@@ -92,6 +93,16 @@ from .diagnostics import (
     is_trouble_line,
     strip_log_prefix,
 )
+from .grouping import (
+    GROUP_SETTLE,
+    GroupStore,
+    SenderRooms,
+    choose_leader,
+    group_name,
+    member_changes,
+    sender_key,
+    unique,
+)
 from .helpers import get_airplay2_binaries, get_shairport_sync_binary
 from .metadata import MdnsService, MetadataReader
 from .shairport import (
@@ -105,6 +116,7 @@ from .shairport import (
     CONF_AIRPLAY_MODE,
     CONF_DIAGNOSTICS,
     CONF_FIXED_LATENCY,
+    CONF_GROUP_ROOMS,
     CONF_LATENCY_OFFSET,
     CONF_PLAYER_LATENCY_OFFSETS,
     CONF_REMOTE_CONTROL,
@@ -253,6 +265,12 @@ class _ReceiverDaemon:
     shairport_starting: bool = True
     # when the current stream had its first audio (shairport-sync's "Connection n: ...")
     stream_started_at: float = 0.0
+    # grouping (setting "group_rooms"): when the client became active, the sender it
+    # belongs to, and whether its audio goes unused because another room of the same
+    # sender leads the sender's group
+    client_active_since: float = 0.0
+    sender_key: str | None = None
+    follower: bool = False
 
     def cover_art_path(self, img_hash: str) -> str:
         """
@@ -279,6 +297,16 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         # AirPlay 2 receivers need the NQPTP timing daemon, one for all of them
         self._airplay2 = is_airplay2_mode(self.get_config_value(CONF_AIRPLAY_MODE))
         self._diagnostics = self.get_config_value(CONF_DIAGNOSTICS) is True
+        # several rooms of one sender play on a temporary group of that sender
+        self._group_rooms = self.get_config_value(CONF_GROUP_ROOMS) is True
+        self._senders: dict[str, SenderRooms] = {}
+        self._group_lock = asyncio.Lock()
+        self._settle_task: asyncio.Task[None] | None = None
+        self._rooms_dirty = False
+        self._group_store = GroupStore(
+            os.path.join(mass.storage_path, "better_airplay_receiver", "airplay_groups.json")
+        )
+        self._warned_no_sync_group = False
         self._nqptp_bin: str | None = None
         self._nqptp_proc: AsyncProcess | None = None
         self._nqptp_task: asyncio.Task[None] | None = None
@@ -377,6 +405,8 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         # players come online after plugins load, so on a cold boot this typically starts
         # nothing yet: the events of players becoming available drive the daemon startups
         await self._reconcile()
+        # groups of senders left over from a crash or a restart in the middle of a session
+        self.mass.create_task(self._remove_leftover_groups())
 
     async def unload(self, is_removed: bool = False) -> None:
         """Handle close/cleanup of the provider."""
@@ -384,6 +414,14 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         if self._unsubscribe is not None:
             self._unsubscribe()
             self._unsubscribe = None
+        if self._settle_task is not None:
+            self._settle_task.cancel()
+            self._settle_task = None
+        for sender in list(self._senders.values()):
+            # a group left behind here is removed at the next start
+            with suppress(Exception):
+                await asyncio.wait_for(self._remove_group(sender), 5)
+        self._senders.clear()
         async with self._reconcile_lock:
             daemons = list(self._daemons.values())
             self._daemons.clear()
@@ -475,6 +513,9 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         """Move the volume slider of the AirPlay sender along with the player's volume."""
         daemon = self._daemons.get(source_id)
         if daemon is None or not self._volume_sync_enabled(daemon):
+            return
+        if self._grouped_sender(daemon) is not None:
+            # the source plays on the sender's group, whose volume is not this room's
             return
         await self._send_volume_to_sender(daemon, volume)
 
@@ -1274,6 +1315,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         try:
             while True:
                 await asyncio.sleep(PIPE_SAMPLE_INTERVAL)
+                if daemon.follower:
+                    # nobody reads the pipe of a room whose audio goes unused: opening it
+                    # would only let shairport-sync write into it
+                    continue
                 sample = check_audio_pipe(daemon.audio_pipe.path, AUDIO_PIPE_SIZE)
                 if sample is None:
                     continue
@@ -1632,7 +1677,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             return
 
         # Handle volume changes from AirPlay client
-        if "volume" in metadata and daemon.in_use_by_player:
+        if "volume" in metadata and self._volume_player(daemon):
             self._handle_volume_change(daemon, metadata["volume"])
 
         # Update source metadata fields
@@ -1685,6 +1730,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             self._on_stream_start(daemon)
             # a new client session replaces a start that still waits for its player
             self._stop_waiting(daemon)
+            if self._group_rooms:
+                # where it plays depends on the other rooms of its sender
+                self._rooms_changed()
+                return
             # Initiate playback via the standard play_media flow on the target player
             if not daemon.in_use_by_player:
                 if daemon.pending_start_task and not daemon.pending_start_task.done():
@@ -1714,8 +1763,12 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             # Write silence to the pipe so ffmpeg can produce a chunk and notice the
             # stream has stopped; the stop command below closes the generator path.
             self.mass.create_task(self._write_silence_to_unblock_stream(daemon))
+            if self._group_rooms:
+                # the other rooms of the sender may play on: settling the rooms stops or
+                # moves the sender's playback
+                self._rooms_changed()
             # Track the stop so a new session cannot overtake it.
-            if current_player_id:
+            elif current_player_id:
                 daemon.pending_stop_task = self.mass.create_task(
                     self.mass.players.cmd_stop(current_player_id)
                 )
@@ -1829,8 +1882,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             return
         daemon.client_active = active
         if active:
+            daemon.client_active_since = time.monotonic()
             self._start_session_tasks(daemon)
         else:
+            daemon.follower = False
             daemon.last_sender_volume = daemon.last_volume_sent = None
             self._end_session_tasks(daemon)
         self._refresh_source_caps(daemon)
@@ -1868,8 +1923,9 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             )
             return
 
-        # Type check: ensure we have a valid player ID; queue_id == player_id by convention
-        player_id = daemon.in_use_by_player
+        # the player of the room; while the sender's rooms play as a group, every receiver
+        # sets the volume of its own room within the group
+        player_id = self._volume_player(daemon)
         if not player_id:
             return
 
@@ -1945,6 +2001,283 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 )
                 daemon.stream_metadata.image_url = self.mass.metadata.get_image_url(image)
 
+    # --- grouping the rooms of a sender (setting "group_rooms") ---
+
+    def _grouped_sender(self, daemon: _ReceiverDaemon) -> SenderRooms | None:
+        """Return the sender of a receiver while the sender's rooms play as a group."""
+        if not self._group_rooms or daemon.sender_key is None:
+            return None
+        sender = self._senders.get(daemon.sender_key)
+        if sender is None or sender.group_player_id is None:
+            return None
+        if daemon.player_id not in sender.rooms:
+            return None
+        return sender
+
+    def _volume_player(self, daemon: _ReceiverDaemon) -> str | None:
+        """Return the player the sender's volume of a receiver applies to."""
+        if self._grouped_sender(daemon) is not None:
+            return self.mass.players.resolve_player_id(daemon.player_id)
+        return daemon.in_use_by_player
+
+    def _rooms_changed(self) -> None:
+        """A room started or stopped: settle the rooms of the senders shortly."""
+        self._rooms_dirty = True
+        if self._settle_task is None or self._settle_task.done():
+            self._settle_task = self.mass.create_task(self._settle_rooms())
+
+    async def _settle_rooms(self) -> None:
+        """Settle the rooms of the senders, once the rooms an iPhone picked all started."""
+        while self._rooms_dirty and not self._unload_called:
+            self._rooms_dirty = False
+            await asyncio.sleep(GROUP_SETTLE)
+            async with self._group_lock:
+                try:
+                    await self._apply_rooms()
+                except Exception:  # a failed grouping must not stop the next one
+                    self.logger.exception("Could not group the AirPlay rooms")
+
+    async def _apply_rooms(self) -> None:
+        """Put the rooms each sender streams to on its own player, or on the sender's group."""
+        streaming = sorted(
+            (
+                daemon
+                for daemon in self._daemons.values()
+                if daemon.client_active and not daemon.stop_called
+            ),
+            key=lambda daemon: daemon.client_active_since,
+        )
+        rooms_of: dict[str, list[_ReceiverDaemon]] = {}
+        for daemon in streaming:
+            remote = daemon.remote
+            daemon.sender_key = sender_key(
+                remote.client_ip if remote else None,
+                remote.dacp_id if remote else None,
+                daemon.player_id,
+            )
+            rooms_of.setdefault(daemon.sender_key, []).append(daemon)
+        # senders that stopped first: a room they free may start for another sender
+        for key in [key for key in self._senders if key not in rooms_of]:
+            await self._end_sender(self._senders.pop(key))
+        for key, daemons in rooms_of.items():
+            sender = self._senders.setdefault(key, SenderRooms(key))
+            sender.rooms = [daemon.player_id for daemon in daemons]
+            for daemon in daemons:
+                if daemon.remote is not None and daemon.remote.sender_name:
+                    sender.name = daemon.remote.sender_name
+            await self._settle_sender(sender, daemons)
+
+    async def _settle_sender(self, sender: SenderRooms, daemons: list[_ReceiverDaemon]) -> None:
+        """
+        Play the audio of one room of a sender where the sender's rooms should hear it.
+
+        One room plays on its own player. Several rooms play on the sender's group, with
+        the audio of the leading room; the audio of the others goes unused.
+        """
+        leader_id = choose_leader(sender.rooms, sender.leader)
+        leader = self._daemons.get(leader_id) if leader_id else None
+        if leader is None:
+            return
+        group_id: str | None = None
+        if len(daemons) > 1:
+            group_id = await self._ensure_group(sender, daemons)
+            if group_id is None:
+                # no group: every room plays on its own, as without grouping
+                await self._play_rooms_apart(sender, daemons)
+                return
+        target = group_id or self.mass.players.resolve_player_id(leader.player_id)
+        for daemon in daemons:
+            follower = group_id is not None and daemon is not leader
+            if daemon.follower and not follower:
+                # its audio is used again: what waits in its pipe is from before
+                self._on_stream_start(daemon)
+            daemon.follower = follower
+        if (sender.leader, sender.target) != (leader_id, target):
+            sender.leader, sender.target = leader_id, target
+            if group_id is not None:
+                self.logger.info(
+                    "AirPlay sender %s plays to %s: playing '%s' on group %s",
+                    sender.name or sender.key,
+                    ", ".join(daemon.airplay_name for daemon in daemons),
+                    leader.airplay_name,
+                    target,
+                )
+            await self._play_on(leader, target)
+        if group_id is None and sender.group_player_id is not None:
+            # down to one room: it plays on its own player again, the group goes
+            await self._remove_group(sender)
+
+    async def _play_rooms_apart(self, sender: SenderRooms, daemons: list[_ReceiverDaemon]) -> None:
+        """Play every room of a sender on its own player (when no group can be made)."""
+        sender.leader = sender.target = None
+        for daemon in daemons:
+            if daemon.follower:
+                self._on_stream_start(daemon)
+            daemon.follower = False
+            own = self.mass.players.resolve_player_id(daemon.player_id)
+            if daemon.active_player_id != own:
+                await self._play_on(daemon, own)
+        if sender.group_player_id is not None:
+            await self._remove_group(sender)
+
+    async def _play_on(self, daemon: _ReceiverDaemon, player_id: str) -> None:
+        """Start a receiver's audio on a player, and wait until the start went through."""
+        self.logger.info("Starting AirPlay playback on player %s", player_id)
+        daemon.active_player_id = player_id
+        daemon.pending_start_task = task = self.mass.create_task(
+            self._start_playback(daemon, player_id)
+        )
+        try:
+            await task
+        except Exception as err:  # noqa: BLE001 - player code: the other rooms go on
+            self.logger.warning("Could not start AirPlay playback on %s: %s", player_id, err)
+
+    def _room_members(self, daemon: _ReceiverDaemon) -> list[str]:
+        """
+        Return the speakers of a receiver's room, which a group of a sender is made of.
+
+        A room whose player is a group player contributes its members: Music Assistant
+        makes no group of groups.
+        """
+        player_id = self.mass.players.resolve_player_id(daemon.player_id)
+        player = self.mass.players.get_player(player_id)
+        if player is None:
+            return []
+        if player.type != PlayerType.GROUP:
+            return [player_id]
+        members = list(player.static_group_members) or list(player.group_members)
+        speakers = []
+        for member_id in members:
+            member = self.mass.players.get_player(member_id)
+            if member_id != player_id and member is not None and member.type != PlayerType.GROUP:
+                speakers.append(member_id)
+        return speakers
+
+    def _sync_group_provider(self) -> str | None:
+        """Return the instance of Music Assistant's "Sync Group Player" provider, if loaded."""
+        for provider in self.mass.providers:
+            if provider.domain == "sync_group":
+                return provider.instance_id
+        return None
+
+    async def _ensure_group(
+        self, sender: SenderRooms, daemons: list[_ReceiverDaemon]
+    ) -> str | None:
+        """
+        Create the group of a sender, or bring its members up to date.
+
+        :return: The group player, or None when the rooms can not be grouped.
+        """
+        members = unique([member for daemon in daemons for member in self._room_members(daemon)])
+        if len(members) < 2:
+            return None
+        if sender.group_player_id and self.mass.players.get_player(sender.group_player_id):
+            add, remove = member_changes(sender.group_members, members)
+            if add or remove:
+                try:
+                    await self.mass.players.cmd_set_members(
+                        sender.group_player_id,
+                        player_ids_to_add=add or None,
+                        player_ids_to_remove=remove or None,
+                    )
+                except Exception as err:  # noqa: BLE001 - player code
+                    self.logger.warning(
+                        "Could not change the members of %s: %s", sender.group_player_id, err
+                    )
+                    return sender.group_player_id
+                sender.group_members = members
+                self.logger.info(
+                    "Group %s of AirPlay sender %s now plays on %s",
+                    sender.group_player_id,
+                    sender.name or sender.key,
+                    ", ".join(members),
+                )
+            return sender.group_player_id
+        sender.group_player_id = None
+        provider = self._sync_group_provider()
+        if provider is None:
+            if not self._warned_no_sync_group:
+                self._warned_no_sync_group = True
+                self.logger.warning(
+                    "Grouping AirPlay rooms needs the 'Sync Group Player' provider of Music "
+                    "Assistant; the rooms play on their own"
+                )
+            return None
+        await self._remove_leftover_groups(wait=False)
+        name = group_name(sender.name, {player.name for player in self.mass.players})
+        try:
+            group = await self.mass.players.create_group_player(provider, name, members, True)
+        except Exception as err:  # noqa: BLE001 - player code: the rooms play on their own
+            self.logger.warning("Could not create the group %s: %s", name, err)
+            return None
+        self._group_store.add(group.player_id)
+        sender.group_player_id = group.player_id
+        sender.group_members = members
+        joined = list(group.static_group_members) or list(group.group_members)
+        if left_out := [member for member in members if member not in joined]:
+            self.logger.warning(
+                "Music Assistant left %s out of group %s (they can not play together)",
+                ", ".join(left_out),
+                name,
+            )
+        self.logger.info(
+            "Created group '%s' (%s) for AirPlay sender %s with %s",
+            name,
+            group.player_id,
+            sender.name or sender.key,
+            ", ".join(joined or members),
+        )
+        return group.player_id
+
+    async def _remove_group(self, sender: SenderRooms) -> None:
+        """Remove the temporary group of a sender."""
+        group_id, sender.group_player_id = sender.group_player_id, None
+        sender.group_members = []
+        if group_id is None:
+            return
+        if sender.target == group_id:
+            sender.target = None
+        try:
+            if self.mass.players.get_player(group_id) is not None:
+                with suppress(Exception):
+                    await self.mass.players.cmd_stop(group_id)
+                await self.mass.players.remove_group_player(group_id)
+            self._group_store.remove(group_id)
+            self.logger.info("Removed group %s of AirPlay sender %s", group_id, sender.name)
+        except Exception as err:  # noqa: BLE001 - removed again at the next start
+            self.logger.warning("Could not remove the group %s: %s", group_id, err)
+
+    async def _end_sender(self, sender: SenderRooms) -> None:
+        """A sender stopped streaming to all its rooms: stop its playback, remove its group."""
+        if sender.target is not None and sender.target != sender.group_player_id:
+            with suppress(Exception):
+                await self.mass.players.cmd_stop(sender.target)
+        sender.leader = sender.target = None
+        await self._remove_group(sender)
+
+    async def _remove_leftover_groups(self, wait: bool = True) -> None:
+        """
+        Remove the groups of senders that were left over (a crash, a restart mid-session).
+
+        Only the group players the plugin created itself, as recorded, are removed.
+
+        :param wait: Give the "Sync Group Player" provider time to load its groups first.
+        """
+        if wait:
+            await asyncio.sleep(30)
+        current = {sender.group_player_id for sender in self._senders.values()}
+        for group_id in self._group_store.load():
+            if group_id in current or self.mass.players.get_player(group_id) is None:
+                continue
+            try:
+                await self.mass.players.remove_group_player(group_id)
+            except Exception as err:  # noqa: BLE001 - tried again at the next start
+                self.logger.debug("Could not remove the leftover group %s: %s", group_id, err)
+                continue
+            self._group_store.remove(group_id)
+            self.logger.info("Removed the leftover AirPlay group %s", group_id)
+        self._group_store.prune()
+
 
 def airplay_mode_config_entry() -> ConfigEntry:
     """Return the AirPlay version config entry (labels in strings.json)."""
@@ -2005,6 +2338,12 @@ def latency_config_entries() -> tuple[ConfigEntry, ...]:
             default_value=DEFAULT_ACTIVE_STATE_TIMEOUT_S,
             range=(ACTIVE_STATE_TIMEOUT_MIN_S, ACTIVE_STATE_TIMEOUT_MAX_S),
             advanced=True,
+        ),
+        ConfigEntry(
+            key=CONF_GROUP_ROOMS,
+            type=ConfigEntryType.BOOLEAN,
+            required=False,
+            default_value=False,
         ),
         ConfigEntry(
             key=CONF_DIAGNOSTICS,

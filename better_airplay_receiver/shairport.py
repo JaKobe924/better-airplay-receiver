@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
 
 # the plugin version, shown in the log when it loads; keep in step with pyproject.toml
-PLUGIN_VERSION = "0.9.0"
+PLUGIN_VERSION = "0.10.0"
 
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
@@ -29,6 +29,7 @@ CONF_ACTIVE_STATE_TIMEOUT = "active_state_timeout"
 CONF_REMOTE_CONTROL = "remote_control"
 CONF_SYNC_VOLUME_TO_SENDER = "sync_volume_to_sender"
 CONF_DIAGNOSTICS = "diagnostics"
+CONF_GROUP_ROOMS = "group_rooms"
 
 # shairport-sync configuration block that turns the statistics on. log_verbosity 1 adds the
 # columns that shairport-sync only prints in a debug mode (missing and late packets, buffer

@@ -98,6 +98,45 @@ class SessionDiagnosticsTest(unittest.TestCase):
             self.assertIn(part, summary)
 
 
+class BacklogTrackerTest(unittest.TestCase):
+    BPS = 384000  # AirPlay 2: 48 kHz, 32 bit stereo
+
+    def feed(self, tracker: diag.BacklogTracker, levels: list[int]) -> list[int]:
+        return [tracker.add(i * 0.5, level) for i, level in enumerate(levels)]
+
+    def test_lasting_backlog_is_trimmed(self) -> None:
+        tracker = diag.BacklogTracker(self.BPS)
+        # Music Assistant reads in bursts: 90 to 150 KiB, never below 90 KiB (240 ms)
+        results = self.feed(tracker, [150 * 1024, 90 * 1024] * 4)
+        self.assertEqual(results[:6], [0] * 6)  # not before 3 s
+        excess = results[6]
+        keep = int(diag.BACKLOG_KEEP * self.BPS)
+        self.assertEqual(excess, diag.align_frames(90 * 1024 - keep))
+        self.assertEqual(excess % diag.PIPE_FRAME_BYTES, 0)
+
+    def test_bursts_that_drain_are_kept(self) -> None:
+        tracker = diag.BacklogTracker(self.BPS)
+        # peaks up to 400 ms, but the pipe runs empty in between: no lasting backlog
+        self.assertEqual(set(self.feed(tracker, [150 * 1024, 0] * 6)), {0})
+
+    def test_small_backlog_is_kept(self) -> None:
+        tracker = diag.BacklogTracker(self.BPS)
+        level = int(0.05 * self.BPS)  # 50 ms, below the threshold
+        self.assertEqual(set(self.feed(tracker, [level] * 12)), {0})
+
+    def test_reset(self) -> None:
+        tracker = diag.BacklogTracker(self.BPS)
+        self.feed(tracker, [100 * 1024] * 6)
+        tracker.reset()
+        self.assertEqual(tracker.add(10.0, 100 * 1024), 0)
+
+    def test_summary_lists_discarded_audio(self) -> None:
+        session = diag.SessionDiagnostics(started=0.0)
+        session.trims, session.trimmed_bytes, session.stale_bytes = 2, 96000, 384000
+        summary = session.summary(self.BPS, now=1.0)
+        self.assertIn("2 backlog trims (250 ms), stale audio 1000 ms", summary)
+
+
 class StreamStartTest(unittest.TestCase):
     def test_stream_start(self) -> None:
         self.assertTrue(

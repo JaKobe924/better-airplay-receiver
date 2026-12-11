@@ -148,6 +148,18 @@ So lässt sich die Ursache eingrenzen:
   langsamer Player-Stream). Das Plugin vergrößert die Pipe ab 0.8.2 auf 1 MiB (bei AirPlay 2
   etwa 2,7 s Ton statt der üblichen 64 KiB / 170 ms). Läuft sie trotzdem voll, hängt Music
   Assistant über Sekunden.
+
+**Synchron bleiben:** Ton, der in der Pipe wartet, spielt um genau diese Zeit später, und
+shairport-sync weiß davon nichts. Darum hält das Plugin die Pipe jedes Raums kurz, auch ohne
+Diagnose:
+
+- Beim Start und beim Fortsetzen eines Streams verwirft es Ton, der noch von vorher in der
+  Pipe liegt (`discarded … ms of stale audio at the stream start`).
+- Bleibt die Pipe eines Raums drei Sekunden lang über 60 ms gefüllt, auch an ihrem tiefsten
+  Punkt, verwirft es den Rückstand bis auf 20 ms (`Music Assistant lagged … ms behind,
+  discarded it to stay in sync`). Das ist ein kurzer Sprung im Ton, danach ist der Raum
+  wieder im Takt. Kurze Spitzen, weil Music Assistant stoßweise liest, bleiben unangetastet,
+  ebenso die ersten 10 Sekunden eines Streams und Pausen.
 - **Beides unauffällig, trotzdem Stottern:** Dann liegt es hinter Music Assistant, beim
   Player oder seinem Netzwerk. Gegenprobe: dieselbe Musik direkt aus Music Assistant auf den
   Lautsprecher spielen.

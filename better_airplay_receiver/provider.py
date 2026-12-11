@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import os
 import re
+import select
 import socket
 import struct
 import termios
@@ -76,12 +77,15 @@ from .compat import get_source_session, refresh_source, update_source_metadata
 from .dacp import DacpError, DacpRemote
 from .diagnostics import (
     AUDIO_PIPE_SIZE,
+    PIPE_FRAME_BYTES,
     PIPE_REPORT_INTERVAL,
     PIPE_SAMPLE_INTERVAL,
     STREAM_START_GRACE,
+    BacklogTracker,
     PipeFillWindow,
     SessionDiagnostics,
     StatisticsParser,
+    align_frames,
     describe_full_pipe,
     format_statistics,
     is_stream_start,
@@ -240,6 +244,8 @@ class _ReceiverDaemon:
     pipe_task: asyncio.Task[None] | None = None
     # the audio pipe could not be enlarged (warned once)
     pipe_enlarge_failed: bool = False
+    # finds a lasting backlog in the audio pipe, which puts the room out of sync
+    backlog: BacklogTracker | None = None
     # diagnostics (setting "diagnostics"): shairport-sync's statistics and the current session
     stats_parser: StatisticsParser = field(default_factory=StatisticsParser)
     session_diagnostics: SessionDiagnostics | None = None
@@ -1179,13 +1185,73 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         daemon.stream_started_at = time.monotonic()
         if self._diagnostics:
             daemon.session_diagnostics = SessionDiagnostics()
+        daemon.backlog = BacklogTracker(pipe_bytes_per_second(self._airplay2))
         daemon.pipe_task = self.mass.create_task(self._watch_audio_pipe(daemon))
+
+    def _on_stream_start(self, daemon: _ReceiverDaemon) -> None:
+        """
+        A stream starts or resumes: discard stale audio, and give the stream a moment.
+
+        Audio left in the pipe from before (after a pause Music Assistant stops reading, and
+        the stop of a session writes silence) would play first and delay this room.
+        """
+        daemon.stream_started_at = time.monotonic()
+        if daemon.backlog is not None:
+            daemon.backlog.reset()
+        self.mass.create_task(self._discard_stale_audio(daemon))
+
+    async def _discard_stale_audio(self, daemon: _ReceiverDaemon) -> None:
+        """Discard the audio waiting in the pipe when a stream starts (see _on_stream_start)."""
+        sample = check_audio_pipe(daemon.audio_pipe.path, AUDIO_PIPE_SIZE)
+        if sample is None or not (stale := align_frames(sample[0])):
+            return
+        discarded = await asyncio.to_thread(discard_from_pipe, daemon.audio_pipe.path, stale)
+        if not discarded:
+            return
+        if daemon.session_diagnostics is not None:
+            daemon.session_diagnostics.stale_bytes += discarded
+        bytes_per_second = pipe_bytes_per_second(self._airplay2)
+        self.logger.info(
+            "[%s] audio pipe: discarded %.0f ms of stale audio at the stream start",
+            daemon.airplay_name,
+            1000.0 * discarded / bytes_per_second,
+        )
+
+    async def _trim_backlog(self, daemon: _ReceiverDaemon, filled: int) -> None:
+        """Discard a lasting backlog in the audio pipe, so the room stays in sync."""
+        if daemon.backlog is None:
+            return
+        if (
+            time.monotonic() - daemon.stream_started_at < STREAM_START_GRACE
+            or daemon.pending_pause_task is not None
+            or daemon.paused_player_id is not None
+        ):
+            # Music Assistant catches up with the start of a stream by itself, and stops
+            # reading while the sender pauses (the stale audio goes at the resume)
+            daemon.backlog.reset()
+            return
+        if not (excess := daemon.backlog.add(time.monotonic(), filled)):
+            return
+        daemon.backlog.reset()
+        discarded = await asyncio.to_thread(discard_from_pipe, daemon.audio_pipe.path, excess)
+        if not discarded:
+            return
+        if daemon.session_diagnostics is not None:
+            daemon.session_diagnostics.trims += 1
+            daemon.session_diagnostics.trimmed_bytes += discarded
+        bytes_per_second = pipe_bytes_per_second(self._airplay2)
+        self.logger.info(
+            "[%s] audio pipe: Music Assistant lagged %.0f ms behind, discarded it to stay in sync",
+            daemon.airplay_name,
+            1000.0 * discarded / bytes_per_second,
+        )
 
     def _end_session_tasks(self, daemon: _ReceiverDaemon) -> None:
         """End a session: stop watching the audio pipe and log the diagnostics summary."""
         if daemon.pipe_task is not None:
             daemon.pipe_task.cancel()
             daemon.pipe_task = None
+        daemon.backlog = None
         session, daemon.session_diagnostics = daemon.session_diagnostics, None
         if session is not None:
             self.logger.info(
@@ -1227,6 +1293,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                         daemon.airplay_name,
                         capacity // 1024,
                     )
+                await self._trim_backlog(daemon, filled)
                 if daemon.session_diagnostics is None:
                     continue
                 window.add(
@@ -1599,6 +1666,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             return
         if play_state == "resumed":
             self._cancel_pending_pause(daemon)
+            self._on_stream_start(daemon)
             if not (player_id := daemon.paused_player_id):
                 return
             daemon.paused_player_id = None
@@ -1614,6 +1682,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             # Reset volume event flag for new playback session
             daemon.first_volume_event_received = False
             self._set_client_active(daemon, True)
+            self._on_stream_start(daemon)
             # a new client session replaces a start that still waits for its player
             self._stop_waiting(daemon)
             # Initiate playback via the standard play_media flow on the target player
@@ -1980,3 +2049,48 @@ def check_audio_pipe(path: str, size: int) -> tuple[int, int, int] | None:
     finally:
         os.close(fd)
     return filled, capacity, enlarged_from
+
+
+def discard_from_pipe(path: str, size: int, timeout: float = 1.0) -> int:
+    """
+    Read and discard audio from the front of a named pipe, in whole frames.
+
+    Music Assistant's reader keeps reading meanwhile. Only whole frames are discarded, so
+    its stream stays aligned: if the pipe runs empty in the middle of a frame, this waits
+    for the rest of it.
+
+    :param path: The named pipe.
+    :param size: The bytes to discard at most (rounded down to whole frames).
+    :param timeout: How long to wait for the rest of a frame.
+    :return: The bytes discarded, a multiple of the frame size unless the writer vanished.
+    """
+    target = align_frames(size)
+    if not target:
+        return 0
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return 0
+    discarded = 0
+    deadline = time.monotonic() + timeout
+    try:
+        while discarded < target or discarded % PIPE_FRAME_BYTES:
+            goal = target if discarded < target else discarded + (-discarded % PIPE_FRAME_BYTES)
+            try:
+                chunk = os.read(fd, goal - discarded)
+            except BlockingIOError:
+                chunk = None
+            except OSError:
+                break
+            if chunk:
+                discarded += len(chunk)
+                continue
+            if chunk == b"" or not discarded % PIPE_FRAME_BYTES:
+                # no writer, or the pipe ran empty at a frame boundary: done
+                break
+            if (remaining := deadline - time.monotonic()) <= 0:
+                break
+            select.select([fd], [], [], remaining)
+    finally:
+        os.close(fd)
+    return discarded

@@ -180,6 +180,41 @@ async def test_check_audio_pipe(tmp_path: pathlib.Path) -> None:
         os.close(reader)
 
 
+async def test_discard_from_pipe(tmp_path: pathlib.Path) -> None:
+    """Audio is discarded from the front of the pipe, in whole frames only."""
+    import threading  # noqa: PLC0415
+
+    from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
+        discard_from_pipe,
+    )
+
+    fifo = str(tmp_path / "audio")
+    os.mkfifo(fifo)
+    assert discard_from_pipe(str(tmp_path / "missing"), 800) == 0
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # Music Assistant's reader
+    writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)  # shairport-sync
+    try:
+        os.write(writer, bytes(range(256)) * 100)  # 25600 bytes
+        # 1003 bytes are asked for, 1000 (whole frames) discarded
+        assert discard_from_pipe(fifo, 1003) == 1000
+        rest = os.read(reader, 100000)
+        assert len(rest) == 24600
+        assert rest[:3] == bytes([1000 % 256, 1001 % 256, 1002 % 256])
+        # an empty pipe: nothing to discard, no waiting
+        assert discard_from_pipe(fifo, 800, timeout=0.2) == 0
+        # 16 bytes asked for, the pipe runs empty after 12, mid-frame: the discard waits for
+        # shairport-sync to write the rest of it, and keeps the stream aligned
+        os.write(writer, b"\1" * 12)
+        later = threading.Timer(0.1, os.write, (writer, b"\2" * 4 + b"\3" * 8))
+        later.start()
+        assert discard_from_pipe(fifo, 16, timeout=2.0) == 16
+        later.join()
+        assert os.read(reader, 100) == b"\3" * 8
+    finally:
+        os.close(writer)
+        os.close(reader)
+
+
 async def test_diagnostics_entry() -> None:
     """The diagnostics setting is offered, advanced and off by default."""
     from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415

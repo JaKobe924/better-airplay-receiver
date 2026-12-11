@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 # the capacity the audio pipe is enlarged to (the Linux default is 64 KiB, at 48 kHz/32 bit
@@ -30,6 +31,55 @@ PIPE_FULL_FRACTION = 0.9
 # after a stream starts, shairport-sync writes faster than Music Assistant reads for a
 # moment: a full pipe in this time is counted, but not warned about
 STREAM_START_GRACE = 10.0
+
+# Keeping the rooms in sync: audio waiting in the pipe plays that much later, and
+# shairport-sync does not know about it. When even the lowest fill level over
+# BACKLOG_WINDOW stays above BACKLOG_THRESHOLD, the backlog is discarded down to
+# BACKLOG_KEEP (a short skip). Brief peaks, as Music Assistant reads in bursts, stay.
+BACKLOG_WINDOW = 3.0
+BACKLOG_THRESHOLD = 0.06
+BACKLOG_KEEP = 0.02
+# audio is only ever discarded in whole frames: 8 bytes (32 bit stereo) is a multiple of
+# both pipe formats (AirPlay 2: 32 bit stereo, AirPlay 1: 16 bit stereo)
+PIPE_FRAME_BYTES = 8
+
+
+def align_frames(size: int) -> int:
+    """Round a byte count down to whole audio frames."""
+    return max(0, size - size % PIPE_FRAME_BYTES)
+
+
+@dataclass
+class BacklogTracker:
+    """Find a lasting backlog in the audio pipe, from its fill levels over a few seconds."""
+
+    bytes_per_second: int
+    _samples: deque[tuple[float, int]] = field(default_factory=deque)
+    _since: float | None = None
+
+    def reset(self) -> None:
+        """Start over, e.g. after a trim or while a stream starts."""
+        self._samples.clear()
+        self._since = None
+
+    def add(self, now: float, filled: int) -> int:
+        """
+        Add a fill level of the pipe.
+
+        :return: The bytes to discard to get back in sync, 0 for none.
+        """
+        if self._since is None:
+            self._since = now
+        self._samples.append((now, filled))
+        while self._samples and self._samples[0][0] < now - BACKLOG_WINDOW:
+            self._samples.popleft()
+        if now - self._since < BACKLOG_WINDOW:
+            return 0
+        lowest = min(level for _, level in self._samples)
+        if lowest <= BACKLOG_THRESHOLD * self.bytes_per_second:
+            return 0
+        return align_frames(lowest - int(BACKLOG_KEEP * self.bytes_per_second))
+
 
 # the line shairport-sync prints with the first audio of a stream
 # e.g. 'Connection 1: AirPlay 2 Realtime playback. Source: ...' (not "Playback stopped")
@@ -220,6 +270,10 @@ class SessionDiagnostics:
     too_late_since_pipe_report: float = 0.0
     pipe_max: int = 0
     pipe_capacity: int = 0
+    # audio discarded to keep the rooms in sync: backlog trims, and stale audio at starts
+    trims: int = 0
+    trimmed_bytes: int = 0
+    stale_bytes: int = 0
 
     def add_statistics(self, values: dict[str, float | None]) -> dict[str, float]:
         """
@@ -296,6 +350,12 @@ class SessionDiagnostics:
             )
             if self.pipe_start_full_samples:
                 parts[-1] += f" (+{self.pipe_start_full_samples} at stream starts)"
+        if bytes_per_second and (self.trims or self.stale_bytes):
+            parts.append(
+                f"discarded for sync: {self.trims} backlog trims "
+                f"({1000.0 * self.trimmed_bytes / bytes_per_second:.0f} ms), "
+                f"stale audio {1000.0 * self.stale_bytes / bytes_per_second:.0f} ms"
+            )
         return ", ".join(parts)
 
 

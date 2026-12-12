@@ -297,7 +297,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         # AirPlay 2 receivers need the NQPTP timing daemon, one for all of them
         self._airplay2 = is_airplay2_mode(self.get_config_value(CONF_AIRPLAY_MODE))
         self._diagnostics = self.get_config_value(CONF_DIAGNOSTICS) is True
-        # several rooms of one sender play on a temporary group of that sender
+        # the rooms of one sender play on a temporary group of that sender
         self._group_rooms = self.get_config_value(CONF_GROUP_ROOMS) is True
         self._senders: dict[str, SenderRooms] = {}
         self._group_lock = asyncio.Lock()
@@ -2071,41 +2071,35 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         """
         Play the audio of one room of a sender where the sender's rooms should hear it.
 
-        One room plays on its own player. Several rooms play on the sender's group, with
-        the audio of the leading room; the audio of the others goes unused.
+        Every sender plays on its own group, even with one room, with the audio of the
+        leading room; the audio of the other rooms goes unused.
         """
         leader_id = choose_leader(sender.rooms, sender.leader)
         leader = self._daemons.get(leader_id) if leader_id else None
         if leader is None:
             return
-        group_id: str | None = None
-        if len(daemons) > 1:
-            group_id = await self._ensure_group(sender, daemons)
-            if group_id is None:
-                # no group: every room plays on its own, as without grouping
-                await self._play_rooms_apart(sender, daemons)
-                return
-        target = group_id or self.mass.players.resolve_player_id(leader.player_id)
+        group_id = await self._ensure_group(sender, daemons)
+        if group_id is None:
+            # no group: every room plays on its own, as without grouping
+            await self._play_rooms_apart(sender, daemons)
+            return
+        target = group_id
         for daemon in daemons:
-            follower = group_id is not None and daemon is not leader
+            follower = daemon is not leader
             if daemon.follower and not follower:
                 # its audio is used again: what waits in its pipe is from before
                 self._on_stream_start(daemon)
             daemon.follower = follower
         if (sender.leader, sender.target) != (leader_id, target):
             sender.leader, sender.target = leader_id, target
-            if group_id is not None:
-                self.logger.info(
-                    "AirPlay sender %s plays to %s: playing '%s' on group %s",
-                    sender.name or sender.key,
-                    ", ".join(daemon.airplay_name for daemon in daemons),
-                    leader.airplay_name,
-                    target,
-                )
+            self.logger.info(
+                "AirPlay sender %s plays to %s: playing '%s' on group %s",
+                sender.name or sender.key,
+                ", ".join(daemon.airplay_name for daemon in daemons),
+                leader.airplay_name,
+                target,
+            )
             await self._play_on(leader, target)
-        if group_id is None and sender.group_player_id is not None:
-            # down to one room: it plays on its own player again, the group goes
-            await self._remove_group(sender)
 
     async def _play_rooms_apart(self, sender: SenderRooms, daemons: list[_ReceiverDaemon]) -> None:
         """Play every room of a sender on its own player (when no group can be made)."""
@@ -2169,7 +2163,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         :return: The group player, or None when the rooms can not be grouped.
         """
         members = unique([member for daemon in daemons for member in self._room_members(daemon)])
-        if len(members) < 2:
+        if not members:
             return None
         if sender.group_player_id and self.mass.players.get_player(sender.group_player_id):
             add, remove = member_changes(sender.group_members, members)

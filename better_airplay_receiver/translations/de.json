@@ -46,7 +46,7 @@
     },
     "group_rooms": {
       "label": "Räume eines Geräts gruppieren",
-      "description": "Spielt ein iPhone, iPad oder Mac gleichzeitig auf mehrere dieser Räume, spielen sie als vorübergehende Gruppe in Music Assistant, benannt nach dem Gerät (z. B. „Jakobs iPhone AirPlay“). Music Assistant hält die Lautsprecher der Gruppe synchron, mit dem Ton eines Raums; der Lautstärkeregler jedes Raums stellt weiter diesen Raum ein. Ein einzelner Raum spielt wie bisher auf seinem eigenen Player. Jedes Gerät bekommt seine eigene Gruppe, so können mehrere Leute in verschiedenen Räumen hören. Die Gruppe wird gelöscht, wenn das Gerät aufhört; einen Raum während der Wiedergabe dazu- oder abwählen gibt eine kurze Lücke. Braucht den Anbieter „Sync Group Player“."
+      "description": "Spielt ein iPhone, iPad oder Mac auf diese Räume, spielen sie als vorübergehende Gruppe in Music Assistant, benannt nach dem Gerät (z. B. „Jakobs iPhone AirPlay“), auch bei nur einem Raum. Music Assistant hält die Lautsprecher der Gruppe synchron, mit dem Ton eines Raums; der Lautstärkeregler jedes Raums stellt weiter diesen Raum ein. Jedes Gerät bekommt seine eigene Gruppe, so können mehrere Leute in verschiedenen Räumen hören. Einen Raum während der Wiedergabe dazu- oder abwählen ändert die Mitglieder der Gruppe; die Gruppe wird gelöscht, wenn das Gerät aufhört. Braucht den Anbieter „Sync Group Player“."
     }
   },
   "manifest": {

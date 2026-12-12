@@ -46,7 +46,7 @@
     },
     "group_rooms": {
       "label": "Group rooms of one device",
-      "description": "When an iPhone, iPad or Mac plays to several of these rooms at once, they play as a temporary group in Music Assistant, named after the device (e.g. \"Jakobs iPhone AirPlay\"). Music Assistant keeps the speakers of the group in sync, with the audio of one room; the volume slider of each room still sets that room. One room plays on its own player as before. Each device gets its own group, so several people can listen in different rooms. The group is removed when the device stops; adding or removing a room while playing makes a short gap. Needs the \"Sync Group Player\" provider."
+      "description": "When an iPhone, iPad or Mac plays to these rooms, they play as a temporary group in Music Assistant, named after the device (e.g. \"Jakobs iPhone AirPlay\"), even with one room. Music Assistant keeps the speakers of the group in sync, with the audio of one room; the volume slider of each room still sets that room. Each device gets its own group, so several people can listen in different rooms. Adding or removing a room while playing changes the members of the group; the group is removed when the device stops. Needs the \"Sync Group Player\" provider."
     }
   },
   "manifest": {

@@ -162,11 +162,15 @@ def _add(plugin: Any, daemon: SimpleNamespace) -> SimpleNamespace:
     return daemon
 
 
-async def test_one_room_plays_on_its_own(plugin: Any) -> None:
-    _add(plugin, _daemon("schlafzimmer", "10.0.0.2", 1.0))
+async def test_one_room_plays_on_a_group_too(plugin: Any) -> None:
+    schlafzimmer = _add(plugin, _daemon("schlafzimmer", "10.0.0.2", 1.0))
     await plugin._apply_rooms()
-    assert plugin.started == [("schlafzimmer", "schlafzimmer")]
-    assert plugin.mass.players.calls == []
+    assert plugin.mass.players.calls == [
+        ("create", "sync_group", "Test AirPlay", ("schlafzimmer",), True)
+    ]
+    assert plugin.started == [("schlafzimmer", "syncgroup_1")]
+    assert schlafzimmer.follower is False
+    assert plugin._volume_player(schlafzimmer) == "schlafzimmer"
 
 
 async def test_rooms_of_one_device_play_as_its_group(plugin: Any) -> None:
@@ -192,19 +196,22 @@ async def test_two_devices_get_their_own_groups(plugin: Any) -> None:
     _add(plugin, _daemon("schlafzimmer", "10.0.0.2", 1.0))
     await plugin._apply_rooms()
     assert ("diele", "syncgroup_1") in plugin.started
-    assert ("schlafzimmer", "schlafzimmer") in plugin.started
-    assert plugin.mass.players.created == 1
+    assert ("schlafzimmer", "syncgroup_2") in plugin.started
+    assert plugin.mass.players.created == 2
+    assert plugin.mass.players.players["syncgroup_2"].name == "Test AirPlay 2"
 
 
 async def test_a_room_joins_and_leaves(plugin: Any) -> None:
     diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
     await plugin._apply_rooms()
-    assert plugin.started == [("diele", "diele")]
+    assert plugin.started == [("diele", "syncgroup_1")]
 
-    # Wohnzimmer is added on the iPhone: the group is made, Diele's audio moves to it
+    # Wohnzimmer is added on the iPhone: it joins the group, Diele's audio plays on
     wohnzimmer = _add(plugin, _daemon("wohnzimmer", "10.0.0.1", 5.0))
     await plugin._apply_rooms()
-    assert plugin.started[-1] == ("diele", "syncgroup_1")
+    assert plugin.mass.players.calls[-1] == ("members", "syncgroup_1", ("wohnzimmer",), ())
+    assert plugin.started == [("diele", "syncgroup_1")]
+    assert wohnzimmer.follower is True
 
     # Schlafzimmer is added too: only the members change
     _add(plugin, _daemon("schlafzimmer", "10.0.0.1", 9.0))
@@ -220,12 +227,12 @@ async def test_a_room_joins_and_leaves(plugin: Any) -> None:
     assert wohnzimmer.follower is False
     assert plugin.mass.players.calls[-1] == ("members", "syncgroup_1", (), ("diele_speaker",))
 
-    # down to Wohnzimmer: it plays on its own player, the group is removed
+    # down to Wohnzimmer: the group stays, with Wohnzimmer alone
     plugin._daemons["schlafzimmer"].client_active = False
     await plugin._apply_rooms()
-    assert plugin.started[-1] == ("wohnzimmer", "wohnzimmer")
-    assert plugin.mass.players.calls[-1] == ("remove", "syncgroup_1")
-    assert plugin._group_store.load() == {}
+    assert plugin.started[-1] == ("wohnzimmer", "syncgroup_1")
+    assert plugin.mass.players.calls[-1] == ("members", "syncgroup_1", (), ("schlafzimmer",))
+    assert "syncgroup_1" in plugin._group_store.load()
 
 
 async def test_the_end_of_a_device_removes_its_group(plugin: Any) -> None:

@@ -1,12 +1,12 @@
 """
 Grouping the rooms an AirPlay sender plays to (setting "group_rooms").
 
-An iPhone that streams to several receivers at once (Diele and Wohnzimmer) gets a temporary
-group player in Music Assistant, named after the device ("Jakobs iPhone AirPlay"). The audio
-of one receiver, the leader, plays on that group, and Music Assistant keeps its speakers in
-sync; the other receivers' audio is not used. A sender that streams to one room plays on
-that room's player as before. Each sender has its own group, so several people can listen
-to different rooms at the same time.
+An iPhone that streams to these receivers (Diele and Wohnzimmer, or one of them) gets a
+temporary group player in Music Assistant, named after the device ("Jakobs iPhone AirPlay").
+The audio of one receiver, the leader, plays on that group, and Music Assistant keeps its
+speakers in sync; the other receivers' audio is not used. A sender with one room gets a group
+too, so adding a room only changes the group's members. Each sender has its own group, so
+several people can listen to different rooms at the same time.
 
 This module holds the logic that needs no Music Assistant: names, the choice of the leader,
 member changes and the record of the groups the plugin created (to remove leftovers).
@@ -96,7 +96,7 @@ class SenderRooms:
     # the receiver whose audio plays, and the player it plays on (a room or the group)
     leader: str | None = None
     target: str | None = None
-    # the sender's temporary group player, while it streams to several rooms
+    # the sender's temporary group player, while it streams
     group_player_id: str | None = None
     group_members: list[str] = field(default_factory=list)
 

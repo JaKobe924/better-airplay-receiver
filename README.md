@@ -62,7 +62,7 @@ Im Log von Music Assistant steht dann
 Lautstärkeregler. AirPlay 2 hält die Räume synchron. Jeder Raum lässt sich auch zur Home-App
 hinzufügen.
 
-**Räume eines Geräts gruppieren** (Einstellung, standardmäßig aus): Spielt ein iPhone auf
+**Räume eines Geräts gruppieren** (Einstellung, standardmäßig an): Spielt ein iPhone auf
 diese Räume, legt das Plugin in Music Assistant eine vorübergehende Gruppe an, benannt nach dem
 Gerät („Jakobs iPhone AirPlay“), auch wenn nur ein Raum gewählt ist. Auf ihr spielt der Ton
 eines Raums, und Music Assistant hält die Lautsprecher synchron; der Ton der anderen Räume wird
@@ -112,7 +112,7 @@ Werte in kleinen Schritten (z. B. 20 ms) ändern, bis die Räume gleichzeitig kl
 | Lautstärke an den Sender zurückgeben | `sync_volume_to_sender` | an/aus | an | Player-Lautstärke → Regler am iPhone |
 | Feste AirPlay-Latenz (ms) *(erweitert)* | `fixed_latency_ms` | 0, 100 … 7600 | 0 = Latenz des Senders | nur AirPlay 1 |
 | Sitzungsende nach Stille (s) *(erweitert)* | `active_state_timeout` | 1 … 60 | 10 | → `sessioncontrol.active_state_timeout` |
-| Räume eines Geräts gruppieren | `group_rooms` | an/aus | aus | jedes iPhone spielt auf einer vorübergehenden Gruppe, siehe [Benutzung](#benutzung) |
+| Räume eines Geräts gruppieren | `group_rooms` | an/aus | an | jedes iPhone spielt auf einer vorübergehenden Gruppe, siehe [Benutzung](#benutzung) |
 | Diagnose (Aussetzer) *(erweitert)* | `diagnostics` | an/aus | aus | siehe [Stottern untersuchen](#stottern-untersuchen) |
 
 Beim Speichern lädt Music Assistant das Plugin neu. Eine laufende AirPlay-Sitzung bricht dabei

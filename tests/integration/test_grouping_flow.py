@@ -265,11 +265,11 @@ async def test_leftover_groups_are_removed(plugin: Any) -> None:
 
 
 async def test_group_rooms_entry(mass: MusicAssistant) -> None:
-    """The setting is offered and off by default."""
+    """The setting is offered and on by default."""
     from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415
         latency_config_entries,
     )
 
     del mass
     entry = next(e for e in latency_config_entries() if e.key == "group_rooms")
-    assert entry.default_value is False
+    assert entry.default_value is True

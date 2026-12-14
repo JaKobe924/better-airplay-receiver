@@ -2337,7 +2337,7 @@ def latency_config_entries() -> tuple[ConfigEntry, ...]:
             key=CONF_GROUP_ROOMS,
             type=ConfigEntryType.BOOLEAN,
             required=False,
-            default_value=False,
+            default_value=True,
         ),
         ConfigEntry(
             key=CONF_DIAGNOSTICS,

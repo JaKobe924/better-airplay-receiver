@@ -1753,16 +1753,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             daemon.sender_paused = False
             self._cancel_pending_pause(daemon)
             self._on_stream_start(daemon)
-            if not (player_id := daemon.paused_player_id):
-                return
-            daemon.paused_player_id = None
-            if daemon.pending_start_task and not daemon.pending_start_task.done():
-                return
-            self.logger.info("AirPlay playback resumed, playing on player %s", player_id)
-            daemon.active_player_id = player_id
-            daemon.pending_start_task = self.mass.create_task(
-                self._start_playback(daemon, player_id)
-            )
+            self._resume_playback(daemon)
             return
         if play_state == "playing":
             daemon.sender_paused = False
@@ -1815,6 +1806,44 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 daemon.pending_stop_task = self.mass.create_task(
                     self.mass.players.cmd_stop(current_player_id)
                 )
+
+    def _resume_playback(self, daemon: _ReceiverDaemon) -> None:
+        """
+        Play a receiver's source again where it paused, once its AirPlay client resumed.
+
+        The player it paused on, or else the player it was last started on while no stream
+        plays it (Music Assistant ends the stream of a paused source).
+        """
+        player_id = daemon.paused_player_id
+        daemon.paused_player_id = None
+        if player_id is None and not daemon.follower and daemon.in_use_by_player is None:
+            player_id = daemon.active_player_id
+        if player_id is None:
+            self.logger.debug(
+                "AirPlay sender on '%s' resumed (playing on %s)",
+                daemon.airplay_name,
+                daemon.in_use_by_player or "no player",
+            )
+            return
+        self.logger.info("AirPlay playback resumed, playing on player %s", player_id)
+        daemon.active_player_id = player_id
+        previous = daemon.pending_start_task
+        daemon.pending_start_task = self.mass.create_task(
+            self._start_after(daemon, player_id, previous)
+        )
+
+    async def _start_after(
+        self,
+        daemon: _ReceiverDaemon,
+        player_id: str,
+        previous: asyncio.Task[None] | None,
+    ) -> None:
+        """Start playback on a player, once a start still under way went through."""
+        if previous is not None and not previous.done():
+            self.logger.debug("Resuming on %s after the start under way", player_id)
+            with suppress(Exception):
+                await asyncio.shield(previous)
+        await self._start_playback(daemon, player_id)
 
     async def _pause_after_flush(
         self, daemon: _ReceiverDaemon, player_id: str, delay: float = FLUSH_PAUSE_DELAY

@@ -352,6 +352,37 @@ async def test_the_pause_of_a_group_whose_stream_restarts(plugin: Any) -> None:
         await diele.pending_pause_task
 
 
+async def test_a_resume_plays_on_where_it_was_started(plugin: Any) -> None:
+    """Without a recorded pause, a resume plays on the player the room was started on."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    # Music Assistant ended the paused stream; the pause was not recorded
+    diele.in_use_by_player = None
+    plugin._handle_play_state_change(diele, "paused")
+    plugin._cancel_pending_pause(diele)
+    plugin._handle_play_state_change(diele, "unpaused")
+    await diele.pending_start_task
+    assert plugin.started[-1] == ("diele", "syncgroup_1")
+
+
+async def test_a_resume_waits_for_a_start_under_way(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    gate = asyncio.Event()
+
+    async def _slow() -> None:
+        await gate.wait()
+
+    diele.pending_start_task = asyncio.ensure_future(_slow())
+    diele.paused_player_id = "syncgroup_1"
+    diele.sender_paused = True
+    plugin._handle_play_state_change(diele, "unpaused")
+    await asyncio.sleep(0)
+    assert plugin.started == []
+    gate.set()
+    await diele.pending_start_task
+    assert plugin.started == [("diele", "syncgroup_1")]
+
+
 async def test_group_rooms_entry(mass: MusicAssistant) -> None:
     """The setting is offered and on by default."""
     from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415

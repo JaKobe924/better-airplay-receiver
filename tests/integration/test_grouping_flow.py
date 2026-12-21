@@ -119,6 +119,7 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
         port=7000,
         realtime_stream=False,
         last_room_volume=None,
+        pausing_task=None,
     )
 
 
@@ -576,3 +577,32 @@ async def test_the_volume_of_a_grouped_room_reaches_the_sender(plugin: Any) -> N
     await plugin.on_volume_change("wohnzimmer", 80)
     assert sent == [("wohnzimmer", 30), ("wohnzimmer", 45)]
     assert wohnzimmer.last_room_volume == 45
+
+
+async def test_a_resume_waits_for_the_pause_under_way(plugin: Any) -> None:
+    """Played on again while Music Assistant still pauses: the start follows the pause."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    order = []
+    release = asyncio.Event()
+
+    async def _pause_audio_source(player_id: str, source_id: str, instance_id: str) -> None:
+        order.append("pause begins")
+        await release.wait()
+        order.append("pause done")
+
+    async def _start_playback(daemon: SimpleNamespace, player_id: str) -> None:
+        order.append("start")
+
+    plugin.mass.players.pause_audio_source = _pause_audio_source
+    plugin._start_playback = _start_playback
+    plugin._handle_play_state_change(diele, "paused")
+    await _settle()
+    assert order == ["pause begins"]
+    plugin._handle_play_state_change(diele, "unpaused")
+    await _settle()
+    assert order == ["pause begins"]
+    release.set()
+    await diele.pending_start_task
+    assert order == ["pause begins", "pause done", "start"]
+    assert diele.pausing_task is None

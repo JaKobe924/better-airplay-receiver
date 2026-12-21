@@ -232,6 +232,8 @@ class _ReceiverDaemon:
     pending_start_task: asyncio.Task[None] | None = None
     # pauses the player once a flush of the AirPlay client is not followed by a resume
     pending_pause_task: asyncio.Task[None] | None = None
+    # the pause of the player that is under way (a resume waits for it to go through)
+    pausing_task: asyncio.Task[None] | None = None
     # the player the source was paused on, which a resume of the AirPlay client plays on again
     paused_player_id: str | None = None
     # the AirPlay client paused (and did not resume yet): its session lasts through the pause
@@ -1976,7 +1978,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         daemon.active_player_id = player_id
         previous = daemon.pending_start_task
         daemon.pending_start_task = self.mass.create_task(
-            self._start_after(daemon, player_id, previous)
+            self._start_after(daemon, player_id, previous, daemon.pausing_task)
         )
 
     async def _start_after(
@@ -1984,12 +1986,14 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         daemon: _ReceiverDaemon,
         player_id: str,
         previous: asyncio.Task[None] | None,
+        pausing: asyncio.Task[None] | None = None,
     ) -> None:
-        """Start playback on a player, once a start still under way went through."""
-        if previous is not None and not previous.done():
-            self.logger.debug("Resuming on %s after the start under way", player_id)
-            with suppress(Exception):
-                await asyncio.shield(previous)
+        """Start playback on a player, once a start or a pause still under way went through."""
+        for task, what in ((pausing, "pause"), (previous, "start")):
+            if task is not None and not task.done():
+                self.logger.info("Resuming on %s once the %s under way is done", player_id, what)
+                with suppress(Exception, asyncio.CancelledError):
+                    await asyncio.shield(task)
         await self._start_playback(daemon, player_id)
 
     async def _pause_after_flush(
@@ -2017,6 +2021,9 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             "AirPlay sender on '%s' paused, pausing player %s", daemon.airplay_name, player_id
         )
         daemon.paused_player_id = player_id
+        # a resume that comes while Music Assistant still pauses waits for the pause, else
+        # the pause could land after the resume and leave the player paused
+        daemon.pausing_task = asyncio.current_task()
         # shairport-sync writes nothing while paused, so the stream of the player would wait
         # for audio until it stalls, and a speaker (Sonos) waiting on it is slow to take the
         # stop that silences it
@@ -2027,6 +2034,9 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             )
         except Exception as err:  # noqa: BLE001 - player code, a resume still plays on
             self.logger.warning("Could not pause player %s: %s", player_id, err)
+        finally:
+            if daemon.pausing_task is asyncio.current_task():
+                daemon.pausing_task = None
 
     def _cancel_pending_pause(self, daemon: _ReceiverDaemon) -> None:
         """Cancel the pause a flush of the AirPlay client scheduled, if it is still waiting."""

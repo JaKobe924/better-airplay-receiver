@@ -1828,9 +1828,19 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             return
         if play_state == "playing":
             if daemon.sender_paused and daemon.client_active:
-                # the active state begins again after the idle timeout of a pause, before
-                # the client plays on: its audio ('prsm', realtime) or its play rate
-                # ('pres', buffered) resumes where it paused
+                # the active state begins again after the idle timeout of a pause, when the
+                # client plays on
+                if daemon.realtime_stream:
+                    # a realtime client plays on: resume now, as its audio ('prsm') only
+                    # comes once the player reads the pipe again (Music Assistant stops
+                    # reading once its pause timed out)
+                    self.logger.info(
+                        "AirPlay sender on '%s' is active again: it plays on",
+                        daemon.airplay_name,
+                    )
+                    self._on_sender_resumed(daemon)
+                    return
+                # a buffered client's play rate ('pres') resumes where it paused
                 self.logger.info(
                     "AirPlay sender on '%s' is active again, still paused", daemon.airplay_name
                 )

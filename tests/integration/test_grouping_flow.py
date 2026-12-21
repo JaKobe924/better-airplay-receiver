@@ -629,15 +629,30 @@ async def test_a_long_pause_from_music_assistant_on_a_realtime_stream(plugin: An
     await _settle()
     plugin._handle_play_state_change(diele, "ended")
     await _settle()
-    # the idle timeout passes, then the client is active again
+    # the idle timeout passes; the client playing on makes it active again, and its
+    # audio only comes once the player reads again: that resumes at once
+    plugin._handle_play_state_change(diele, "stopped")
+    assert diele.sender_paused
+    diele.in_use_by_player = None
+    plugin._handle_play_state_change(diele, "playing")
+    assert not diele.sender_paused
+    plugin._handle_play_state_change(diele, "began")
+    await diele.pending_start_task
+    plugin._handle_play_state_change(diele, "resumed")
+    await _settle()
+    assert plugin.started == [("diele", "syncgroup_1"), ("diele", "syncgroup_1")]
+
+
+async def test_a_long_buffered_pause_waits_for_the_play_rate(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    plugin._rooms_changed = lambda: None
+    plugin._handle_play_state_change(diele, "paused")
+    await _settle()
     plugin._handle_play_state_change(diele, "stopped")
     plugin._handle_play_state_change(diele, "playing")
-    plugin._handle_play_state_change(diele, "began")
     assert diele.sender_paused
-    assert plugin.started == [("diele", "syncgroup_1")]
     diele.in_use_by_player = None
-    plugin._handle_play_state_change(diele, "resumed")
-    assert not diele.sender_paused
+    plugin._handle_play_state_change(diele, "unpaused")
     await diele.pending_start_task
-    assert plugin.started[-1] == ("diele", "syncgroup_1")
-    assert len(plugin.started) == 2
+    assert plugin.started == [("diele", "syncgroup_1"), ("diele", "syncgroup_1")]

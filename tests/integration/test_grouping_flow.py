@@ -606,3 +606,38 @@ async def test_a_resume_waits_for_the_pause_under_way(plugin: Any) -> None:
     await diele.pending_start_task
     assert order == ["pause begins", "pause done", "start"]
     assert diele.pausing_task is None
+
+
+async def test_a_long_pause_from_music_assistant_on_a_realtime_stream(plugin: Any) -> None:
+    """
+    Past the idle timeout the active state begins again before the audio comes.
+
+    The pause holds until the audio resumes it.
+    """
+    from music_assistant_models.enums import SourceControl  # noqa: PLC0415
+
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    diele.realtime_stream = True
+    await plugin._apply_rooms()
+
+    async def _send_remote_command(daemon: SimpleNamespace, command: str) -> None:
+        return None
+
+    plugin._send_remote_command = _send_remote_command
+    plugin._rooms_changed = lambda: None
+    await plugin.on_source_control("diele", SourceControl.PAUSE)
+    await _settle()
+    plugin._handle_play_state_change(diele, "ended")
+    await _settle()
+    # the idle timeout passes, then the client is active again
+    plugin._handle_play_state_change(diele, "stopped")
+    plugin._handle_play_state_change(diele, "playing")
+    plugin._handle_play_state_change(diele, "began")
+    assert diele.sender_paused
+    assert plugin.started == [("diele", "syncgroup_1")]
+    diele.in_use_by_player = None
+    plugin._handle_play_state_change(diele, "resumed")
+    assert not diele.sender_paused
+    await diele.pending_start_task
+    assert plugin.started[-1] == ("diele", "syncgroup_1")
+    assert len(plugin.started) == 2

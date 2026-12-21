@@ -228,6 +228,8 @@ class _ReceiverDaemon:
     pending_pause_task: asyncio.Task[None] | None = None
     # the player the source was paused on, which a resume of the AirPlay client plays on again
     paused_player_id: str | None = None
+    # the AirPlay client paused (and did not resume yet): its session lasts through the pause
+    sender_paused: bool = False
     first_volume_event_received: bool = False  # Track if we've received the first volume event
     # an AirPlay client streams to this receiver (shairport-sync's active state)
     client_active: bool = False
@@ -1701,15 +1703,44 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         Handle the start, pause, resume or end of an AirPlay client's playback.
 
         :param daemon: The receiver daemon the state change originates from.
-        :param play_state: The new play state ("playing", "flushed", "resumed" or "stopped").
+        :param play_state: The new play state ("playing", "flushed", "resumed", "ended" or
+            "stopped").
         """
         if play_state == "flushed":
-            if (player_id := daemon.in_use_by_player) and daemon.pending_pause_task is None:
-                daemon.pending_pause_task = self.mass.create_task(
-                    self._pause_after_flush(daemon, player_id)
-                )
+            daemon.sender_paused = True
+            if daemon.follower or daemon.pending_pause_task is not None:
+                # a follower's audio plays nowhere: the leader's pause pauses the group
+                return
+            # the player the source plays on; while its stream restarts (a group that
+            # changes) only the player it was started on is known
+            player_id = daemon.in_use_by_player or daemon.active_player_id
+            if player_id is None:
+                self.logger.debug("AirPlay sender on '%s' paused", daemon.airplay_name)
+                return
+            daemon.pending_pause_task = self.mass.create_task(
+                self._pause_after_flush(daemon, player_id)
+            )
+            return
+        if play_state == "ended":
+            if not daemon.sender_paused:
+                # the active state ends after the idle timeout, which ends the session
+                return
+            # paused, the session lasts until the client disconnects
+            self.logger.info(
+                "AirPlay sender on '%s' disconnected while paused", daemon.airplay_name
+            )
+            daemon.sender_paused = False
+            play_state = "stopped"
+        elif play_state == "stopped" and daemon.sender_paused and daemon.client_active:
+            # no audio for the idle timeout because the client paused: the player stays
+            # paused, and a resume plays on where it paused
+            self.logger.info(
+                "AirPlay sender on '%s' stays paused, until it resumes or disconnects",
+                daemon.airplay_name,
+            )
             return
         if play_state == "resumed":
+            daemon.sender_paused = False
             self._cancel_pending_pause(daemon)
             self._on_stream_start(daemon)
             if not (player_id := daemon.paused_player_id):
@@ -1724,6 +1755,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             )
             return
         if play_state == "playing":
+            daemon.sender_paused = False
             # Reset volume event flag for new playback session
             daemon.first_volume_event_received = False
             self._set_client_active(daemon, True)
@@ -1748,6 +1780,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 )
         elif play_state == "stopped":
             self.logger.info("AirPlay playback stopped")
+            daemon.sender_paused = False
             # the next session reports its own stream type
             daemon.airplay2_session = False
             self._cancel_pending_pause(daemon)
@@ -1786,8 +1819,12 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         if delay:
             await asyncio.sleep(delay)
         daemon.pending_pause_task = None
-        if daemon.in_use_by_player != player_id:
+        if daemon.in_use_by_player not in (None, player_id):
+            # another player took the source meanwhile
             return
+        self.logger.info(
+            "AirPlay sender on '%s' paused, pausing player %s", daemon.airplay_name, player_id
+        )
         daemon.paused_player_id = player_id
         # shairport-sync writes nothing while paused, so the stream of the player would wait
         # for audio until it stalls, and a speaker (Sonos) waiting on it is slow to take the
@@ -1798,7 +1835,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 player_id, daemon.player_id, self.instance_id
             )
         except Exception as err:  # noqa: BLE001 - player code, a resume still plays on
-            self.logger.debug("Failed to pause player %s: %s", player_id, err)
+            self.logger.warning("Could not pause player %s: %s", player_id, err)
 
     def _cancel_pending_pause(self, daemon: _ReceiverDaemon) -> None:
         """Cancel the pause a flush of the AirPlay client scheduled, if it is still waiting."""

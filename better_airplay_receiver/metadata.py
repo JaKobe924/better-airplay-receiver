@@ -306,6 +306,14 @@ class MetadataReader:
                 self.on_metadata({"play_state": "stopped"})
             return
 
+        # The play stream ends when the client disconnects (or stops streaming). The active
+        # state ends later, after the idle timeout; it ends a session, unless paused.
+        if item_type == "ssnc" and code == "pend":
+            self.logger.debug("Play stream ended")
+            if self.on_metadata:
+                self.on_metadata({"play_state": "ended"})
+            return
+
         # A flush stops the audio: the client paused, or it seeks and resumes right away.
         # AirPlay 2 clients pause and resume by setting the play rate ('paus'/'pres').
         if item_type == "ssnc" and code in ("pfls", "paus"):

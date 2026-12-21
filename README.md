@@ -82,7 +82,9 @@ nicht benutzt.
 
 **Steuerung:** Solange ein iPhone streamt, zeigt Music Assistant an diesem Player die Knöpfe
 Play/Pause, Weiter und Zurück. Sie steuern die Wiedergabe auf dem iPhone, zum Beispiel in
-Apple Music. Pausiert das iPhone, zeigt der Player sofort „pausiert“.
+Apple Music. Pausiert das iPhone, zeigt der Player nach 2 Sekunden „pausiert“, auch eine
+Gruppe. Die Sitzung hält die ganze Pause über, auch länger als die Leerlaufzeit; erst wenn
+das iPhone die Verbindung trennt, ist sie zu Ende.
 
 **Lautstärke:** Die Lautstärke eines Players in Music Assistant ändert am iPhone nur den Regler
 dieses Raums, nicht die Gesamtlautstärke. Ein Regler am iPhone ändert die Lautstärke des

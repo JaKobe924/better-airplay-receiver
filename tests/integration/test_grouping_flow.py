@@ -8,6 +8,7 @@ which records what the plugin asks of it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import pathlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -77,6 +78,9 @@ class FakePlayers:
     async def cmd_stop(self, player_id: str) -> None:
         self.calls.append(("stop", player_id))
 
+    async def pause_audio_source(self, player_id: str, source_id: str, provider: str) -> None:
+        self.calls.append(("pause", player_id, source_id))
+
 
 def _player(
     player_id: str, kind: PlayerType = PLAYER, members: list[str] | None = None
@@ -105,6 +109,11 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
         pending_start_task=None,
         stream_started_at=0.0,
         backlog=None,
+        sender_paused=False,
+        pending_pause_task=None,
+        paused_player_id=None,
+        first_volume_event_received=False,
+        airplay2_session=True,
     )
 
 
@@ -154,6 +163,21 @@ def plugin(mass: MusicAssistant, tmp_path: pathlib.Path) -> Any:
 
     instance._start_playback = _start_playback
     instance._on_stream_start = lambda daemon: None
+    instance.instance_id = "better_airplay_receiver"
+    instance.stopped = []
+
+    async def _write_silence(daemon: SimpleNamespace) -> None:
+        return None
+
+    def _set_client_active(daemon: SimpleNamespace, active: bool) -> None:
+        daemon.client_active = active
+        if not active:
+            instance.stopped.append(daemon.player_id)
+
+    instance._write_silence_to_unblock_stream = _write_silence
+    instance._set_client_active = _set_client_active
+    instance._clear_active_player = lambda daemon: setattr(daemon, "in_use_by_player", None)
+    instance._stop_waiting = lambda daemon: None
     return instance
 
 
@@ -262,6 +286,64 @@ async def test_leftover_groups_are_removed(plugin: Any) -> None:
     assert players.calls == [("remove", "syncgroup_old")]
     assert "users_group" in players.players
     assert plugin._group_store.load() == {}
+
+
+async def test_a_long_pause_keeps_the_group(plugin: Any) -> None:
+    """The idle timeout of a paused sender pauses its group, and a resume plays on there."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    wohnzimmer = _add(plugin, _daemon("wohnzimmer", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    players = plugin.mass.players
+
+    # every room of the iPhone pauses; only the leader pauses the group
+    plugin._handle_play_state_change(diele, "flushed")
+    plugin._handle_play_state_change(wohnzimmer, "flushed")
+    assert wohnzimmer.pending_pause_task is None
+    diele.pending_pause_task.cancel()
+    diele.pending_pause_task = None
+    await plugin._pause_after_flush(diele, "syncgroup_1", delay=0)
+    assert players.calls[-1] == ("pause", "syncgroup_1", "diele")
+
+    # the idle timeout passes: the session and the group stay
+    plugin._handle_play_state_change(diele, "stopped")
+    plugin._handle_play_state_change(wohnzimmer, "stopped")
+    assert plugin.stopped == []
+    assert diele.client_active and wohnzimmer.client_active
+    assert ("remove", "syncgroup_1") not in players.calls
+
+    # the resume plays on the group again
+    plugin._handle_play_state_change(diele, "resumed")
+    plugin._handle_play_state_change(wohnzimmer, "resumed")
+    await asyncio.sleep(0)
+    assert plugin.started[-1] == ("diele", "syncgroup_1")
+    assert diele.sender_paused is False
+
+
+async def test_a_disconnect_while_paused_ends_the_session(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    plugin._rooms_changed = lambda: None
+    # the play stream of a playing sender ends: the idle timeout decides, as before
+    plugin._handle_play_state_change(diele, "ended")
+    assert diele.client_active
+    plugin._handle_play_state_change(diele, "flushed")
+    plugin._cancel_pending_pause(diele)
+    plugin._handle_play_state_change(diele, "stopped")
+    assert diele.client_active
+    # paused, the disconnect ends it
+    plugin._handle_play_state_change(diele, "ended")
+    assert plugin.stopped == ["diele"]
+    assert diele.sender_paused is False
+
+
+async def test_the_pause_of_a_group_whose_stream_restarts(plugin: Any) -> None:
+    """While no stream claims the source, the player it was started on is paused."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    diele.active_player_id = "syncgroup_1"
+    plugin._handle_play_state_change(diele, "flushed")
+    assert diele.pending_pause_task is not None
+    diele.pending_pause_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await diele.pending_pause_task
 
 
 async def test_group_rooms_entry(mass: MusicAssistant) -> None:

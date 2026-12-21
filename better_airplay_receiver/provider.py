@@ -1706,8 +1706,13 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         :param play_state: The new play state ("playing", "flushed", "resumed", "paused",
             "unpaused", "ended" or "stopped").
         """
+        # AirPlay 2 pauses with the play rate, which a seek leaves alone: no wait needed
+        pause_delay = FLUSH_PAUSE_DELAY
         if play_state in ("paused", "unpaused"):
-            # AirPlay 2: the play rate tells pause and resume
+            # only AirPlay 2 clients report the play rate (also when no stream type came
+            # with the session, as after an idle timeout within one connection)
+            daemon.airplay2_session = True
+            pause_delay = 0.0
             play_state = "flushed" if play_state == "paused" else "resumed"
         elif daemon.airplay2_session and play_state in ("flushed", "resumed"):
             # an AirPlay 2 client flushes when it pauses or seeks, and the refill after a
@@ -1725,10 +1730,12 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             # changes) only the player it was started on is known
             player_id = daemon.in_use_by_player or daemon.active_player_id
             if player_id is None:
-                self.logger.debug("AirPlay sender on '%s' paused", daemon.airplay_name)
+                self.logger.info(
+                    "AirPlay sender on '%s' paused, no player plays it", daemon.airplay_name
+                )
                 return
             daemon.pending_pause_task = self.mass.create_task(
-                self._pause_after_flush(daemon, player_id)
+                self._pause_after_flush(daemon, player_id, delay=pause_delay)
             )
             return
         if play_state == "ended":
@@ -1751,6 +1758,11 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             return
         if play_state == "resumed":
             daemon.sender_paused = False
+            if daemon.pending_pause_task is not None and not daemon.pending_pause_task.done():
+                self.logger.info(
+                    "AirPlay sender on '%s' resumed at once, the player plays on",
+                    daemon.airplay_name,
+                )
             self._cancel_pending_pause(daemon)
             self._on_stream_start(daemon)
             self._resume_playback(daemon)
@@ -1859,7 +1871,12 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             await asyncio.sleep(delay)
         daemon.pending_pause_task = None
         if daemon.in_use_by_player not in (None, player_id):
-            # another player took the source meanwhile
+            self.logger.info(
+                "AirPlay sender on '%s' paused, but player %s plays it now, not %s",
+                daemon.airplay_name,
+                daemon.in_use_by_player,
+                player_id,
+            )
             return
         self.logger.info(
             "AirPlay sender on '%s' paused, pausing player %s", daemon.airplay_name, player_id

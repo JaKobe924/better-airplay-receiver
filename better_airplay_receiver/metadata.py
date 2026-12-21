@@ -320,7 +320,7 @@ class MetadataReader:
         # flush when they pause too, and 'prsm' then comes while still paused.
         states = {"pfls": "flushed", "prsm": "resumed", "paus": "paused", "pres": "unpaused"}
         if item_type == "ssnc" and code in states:
-            self.logger.debug("Play state item '%s'", code)
+            self.logger.info("AirPlay play state '%s' (%s)", code, states[code])
             if self.on_metadata:
                 self.on_metadata({"play_state": states[code]})
             return

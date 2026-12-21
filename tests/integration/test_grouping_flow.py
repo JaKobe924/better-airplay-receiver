@@ -383,6 +383,23 @@ async def test_a_resume_waits_for_a_start_under_way(plugin: Any) -> None:
     assert plugin.started == [("diele", "syncgroup_1")]
 
 
+async def test_a_pause_without_a_stream_type(plugin: Any) -> None:
+    """
+    After an idle timeout within one connection no stream type comes again.
+
+    The play rate still tells an AirPlay 2 client, which pauses at once.
+    """
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    diele.airplay2_session = False
+    for state in ("paused", "flushed", "resumed"):
+        plugin._handle_play_state_change(diele, state)
+    assert diele.sender_paused
+    await diele.pending_pause_task
+    assert plugin.mass.players.calls[-1] == ("pause", "syncgroup_1", "diele")
+    assert diele.paused_player_id == "syncgroup_1"
+
+
 async def test_group_rooms_entry(mass: MusicAssistant) -> None:
     """The setting is offered and on by default."""
     from music_assistant.providers.better_airplay_receiver.provider import (  # noqa: PLC0415

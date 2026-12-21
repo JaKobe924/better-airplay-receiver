@@ -112,9 +112,9 @@ async def test_airplay2_pause_and_resume_items() -> None:
     reader = MetadataReader(
         "/nonexistent", logging.getLogger(__name__), lambda m: states.append(m["play_state"])
     )
-    for code in ("paus", "pres", "pfls", "prsm", "pend"):
+    for code in ("paus", "pres", "pfls", "prsm", "pend", "pbeg"):
         await reader._process_metadata_item("ssnc", code, None)
-    assert states == ["paused", "unpaused", "flushed", "resumed", "ended"]
+    assert states == ["paused", "unpaused", "flushed", "resumed", "ended", "began"]
 
 
 async def test_stream_type_item() -> None:

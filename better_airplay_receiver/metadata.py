@@ -308,10 +308,13 @@ class MetadataReader:
 
         # The play stream ends when the client disconnects (or stops streaming). The active
         # state ends later, after the idle timeout; it ends a session, unless paused.
-        if item_type == "ssnc" and code == "pend":
-            self.logger.debug("Play stream ended")
+        # AirPlay 2 clients that stream in realtime pause by ending the stream, and resume
+        # with a new one, within the same connection.
+        if item_type == "ssnc" and code in ("pend", "pbeg"):
+            play_state = "ended" if code == "pend" else "began"
+            self.logger.info("AirPlay play state '%s' (stream %s)", code, play_state)
             if self.on_metadata:
-                self.on_metadata({"play_state": "ended"})
+                self.on_metadata({"play_state": play_state})
             return
 
         # A flush stops the audio: the client paused, or it seeks and resumes right away;
@@ -405,6 +408,7 @@ class MetadataReader:
         elif code == "styp" and isinstance(data, str):
             # stream type: "Classic" (AirPlay 1) or "Realtime"/"Buffered" (AirPlay 2)
             if self.on_metadata and data.strip():
+                self.logger.info("AirPlay stream type '%s'", data.strip())
                 self.on_metadata({"stream_type": data.strip()})
         elif code in DACP_METADATA_CODES and isinstance(data, str):
             # remote control of the sender: DACP-ID, Active-Remote token, address, name

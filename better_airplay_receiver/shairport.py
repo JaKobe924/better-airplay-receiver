@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
 
 # the plugin version, shown in the log when it loads; keep in step with pyproject.toml
-PLUGIN_VERSION = "0.11.4"
+PLUGIN_VERSION = "0.11.5"
 
 # ---------------------------------------------------------------------------
 # config entry keys of the latency settings (labels live in strings.json)
@@ -631,3 +632,39 @@ def dacp_speaker_volume_commands(
         relative = (volume * 100 + highest_other // 2) // highest_other
         commands.append(f"setproperty?speaker-id={speaker_id}&dmcp.volume={relative}")
     return commands
+
+
+# the kernel's TCP socket tables (Linux), and the state code of an established connection
+TCP_TABLES = ("/proc/net/tcp", "/proc/net/tcp6")
+TCP_ESTABLISHED = "01"
+
+
+def has_established_connection(tables: list[str], port: int) -> bool:
+    """
+    Tell whether a TCP socket table has an established connection to a local port.
+
+    An AirPlay sender keeps its RTSP connection to the receiver's port while the receiver
+    is selected, also while it pauses; it closes it when it disconnects.
+
+    :param tables: The contents of the socket tables (as /proc/net/tcp and tcp6).
+    :param port: The local port (the receiver's RTSP port).
+    """
+    for table in tables:
+        for line in table.splitlines()[1:]:
+            fields = line.split()
+            if len(fields) < 4 or fields[3] != TCP_ESTABLISHED:
+                continue
+            _, _, local_port = fields[1].rpartition(":")
+            with suppress(ValueError):
+                if int(local_port, 16) == port:
+                    return True
+    return False
+
+
+def read_tcp_tables() -> list[str] | None:
+    """Read the kernel's TCP socket tables; None where there are none (not Linux)."""
+    tables = []
+    for path in TCP_TABLES:
+        with suppress(OSError), open(path, encoding="ascii") as table:
+            tables.append(table.read())
+    return tables or None

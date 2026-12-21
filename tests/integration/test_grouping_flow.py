@@ -114,6 +114,9 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
         paused_player_id=None,
         first_volume_event_received=False,
         airplay2_session=True,
+        stream_paused=False,
+        pending_end_task=None,
+        port=7000,
     )
 
 
@@ -178,7 +181,29 @@ def plugin(mass: MusicAssistant, tmp_path: pathlib.Path) -> Any:
     instance._set_client_active = _set_client_active
     instance._clear_active_player = lambda daemon: setattr(daemon, "in_use_by_player", None)
     instance._stop_waiting = lambda daemon: None
+    # whether the sender keeps its connection (None: it can not be seen)
+    instance.connected = True
+
+    async def _sender_connected(daemon: SimpleNamespace) -> bool | None:
+        return instance.connected
+
+    instance._sender_connected = _sender_connected
     return instance
+
+
+@pytest.fixture(autouse=True)
+def _no_waits(monkeypatch: pytest.MonkeyPatch, mass: MusicAssistant) -> None:
+    """The checks after a stream ended run at once."""
+    del mass
+    from music_assistant.providers.better_airplay_receiver import provider  # noqa: PLC0415
+
+    monkeypatch.setattr(provider, "STREAM_END_CHECK_DELAY", 0)
+    monkeypatch.setattr(provider, "PAUSED_CONNECTION_POLL", 0)
+
+
+async def _settle() -> None:
+    for _ in range(10):
+        await asyncio.sleep(0)
 
 
 def _add(plugin: Any, daemon: SimpleNamespace) -> SimpleNamespace:
@@ -326,17 +351,86 @@ async def test_a_long_pause_keeps_the_group(plugin: Any) -> None:
 async def test_a_disconnect_while_paused_ends_the_session(plugin: Any) -> None:
     diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
     plugin._rooms_changed = lambda: None
-    # the play stream of a playing sender ends: the idle timeout decides, as before
-    plugin._handle_play_state_change(diele, "ended")
-    assert diele.client_active
     plugin._handle_play_state_change(diele, "paused")
     plugin._cancel_pending_pause(diele)
     plugin._handle_play_state_change(diele, "stopped")
     assert diele.client_active
-    # paused, the disconnect ends it
+    # paused, the disconnect (its stream ends, the connection closes) ends it
+    plugin.connected = False
     plugin._handle_play_state_change(diele, "ended")
+    await diele.pending_end_task
     assert plugin.stopped == ["diele"]
     assert diele.sender_paused is False
+
+
+async def test_a_disconnect_ends_the_session_at_once(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    plugin._rooms_changed = lambda: None
+    plugin.connected = False
+    plugin._handle_play_state_change(diele, "ended")
+    await diele.pending_end_task
+    assert plugin.stopped == ["diele"]
+
+
+async def test_without_a_connection_view_a_stream_end_waits_for_the_idle_timeout(
+    plugin: Any,
+) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    plugin._rooms_changed = lambda: None
+    plugin.connected = None
+    plugin._handle_play_state_change(diele, "ended")
+    await diele.pending_end_task
+    assert plugin.stopped == []
+    assert diele.sender_paused is False
+
+
+async def test_a_realtime_pause_ends_the_stream(plugin: Any) -> None:
+    """
+    An AirPlay 2 client streaming in realtime pauses by ending its stream.
+
+    It stays connected; its next stream resumes where it paused.
+    """
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    plugin.connected = True
+    plugin._handle_play_state_change(diele, "ended")
+    await _settle()
+    assert diele.stream_paused
+    assert diele.sender_paused
+    await diele.pending_pause_task
+    assert plugin.mass.players.calls[-1] == ("pause", "syncgroup_1", "diele")
+    # the idle timeout keeps the pause
+    plugin._handle_play_state_change(diele, "stopped")
+    assert plugin.stopped == []
+    # the next stream resumes it
+    plugin._handle_play_state_change(diele, "began")
+    assert not diele.stream_paused
+    assert not diele.sender_paused
+    assert diele.pending_end_task is None
+    await diele.pending_start_task
+    assert plugin.started[-1] == ("diele", "syncgroup_1")
+
+
+async def test_a_realtime_pause_then_disconnect(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    plugin._handle_play_state_change(diele, "ended")
+    await _settle()
+    assert diele.stream_paused
+    plugin.connected = False
+    await diele.pending_end_task
+    assert plugin.stopped == ["diele"]
+    assert not diele.stream_paused
+
+
+async def test_a_new_stream_at_once_is_no_pause(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    plugin._handle_play_state_change(diele, "ended")
+    plugin._handle_play_state_change(diele, "began")
+    await _settle()
+    assert diele.pending_end_task is None
+    assert not diele.sender_paused
 
 
 async def test_the_pause_of_a_group_whose_stream_restarts(plugin: Any) -> None:

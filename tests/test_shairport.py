@@ -154,6 +154,30 @@ class RenderConfigTest(unittest.TestCase):
         self.assertEqual(content.count("{"), content.count("}"))
 
 
+class ConnectionTest(unittest.TestCase):
+    """The sender's connection, from the kernel's TCP socket tables."""
+
+    HEADER = "  sl  local_address rem_address   st tx_queue rx_queue\n"
+
+    def test_established_connection_to_the_port(self) -> None:
+        # 192.168.50.235:7544 (0x1D78) from 192.168.50.20:52001, established
+        table = self.HEADER + "   0: EB32A8C0:1D78 1432A8C0:CB21 01 00000000:00000000\n"
+        self.assertTrue(sps.has_established_connection([table], 7544))
+        self.assertFalse(sps.has_established_connection([table], 7545))
+
+    def test_listening_socket_is_no_connection(self) -> None:
+        table = self.HEADER + "   0: 00000000:1D78 00000000:0000 0A 00000000:00000000\n"
+        self.assertFalse(sps.has_established_connection([table], 7544))
+
+    def test_ipv6_table(self) -> None:
+        tcp6 = (
+            self.HEADER
+            + "   0: 0000000000000000FFFF0000EB32A8C0:1D78 "
+            + "0000000000000000FFFF00001432A8C0:CB21 01 00000000:00000000\n"
+        )
+        self.assertTrue(sps.has_established_connection([self.HEADER, tcp6], 7544))
+
+
 class MiscTest(unittest.TestCase):
     """Ports, volume and version checks."""
 

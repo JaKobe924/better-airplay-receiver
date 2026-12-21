@@ -132,10 +132,12 @@ from .shairport import (
     LatencySettings,
     airplay_receiver_ports,
     airplay_volume_from_percent,
+    has_established_connection,
     is_airplay2_mode,
     parse_player_latency_offsets,
     pipe_bytes_per_second,
     player_offset_for,
+    read_tcp_tables,
     remote_pipe_line,
     render_shairport_config,
     speaker_id_from_raop_name,
@@ -156,6 +158,10 @@ SUPPORTED_FEATURES = {ProviderFeature.AUDIO_SOURCE}
 AUDIO_PIPE_READER_TIMEOUT = 1.0
 # seconds a flush of the AirPlay client must last to count as a pause (a seek resumes at once)
 FLUSH_PAUSE_DELAY = 2.0
+# seconds after a stream ended before its connection is checked (a disconnect closes it)
+STREAM_END_CHECK_DELAY = 1.0
+# seconds between the checks of the connection of a sender paused by ending its stream
+PAUSED_CONNECTION_POLL = 5.0
 # seconds a volume the sender reports is taken as the echo of a volume we sent it
 VOLUME_ECHO_WINDOW = 3.0
 # seconds in which every volume the sender reports is taken as a step of the change we sent
@@ -230,6 +236,10 @@ class _ReceiverDaemon:
     paused_player_id: str | None = None
     # the AirPlay client paused (and did not resume yet): its session lasts through the pause
     sender_paused: bool = False
+    # the pause is an ended stream (AirPlay 2 realtime): the next stream resumes it
+    stream_paused: bool = False
+    # after a stream ended: tells a pause from a disconnect, and watches the paused connection
+    pending_end_task: asyncio.Task[None] | None = None
     first_volume_event_received: bool = False  # Track if we've received the first volume event
     # an AirPlay client streams to this receiver (shairport-sync's active state)
     client_active: bool = False
@@ -996,6 +1006,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 daemon.pending_stop_task,
                 daemon.pending_start_task,
                 daemon.pending_pause_task,
+                daemon.pending_end_task,
             )
             if task and not task.done()
         ]
@@ -1007,6 +1018,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         daemon.pending_stop_task = None
         daemon.pending_start_task = None
         daemon.pending_pause_task = None
+        daemon.pending_end_task = None
 
         # Stop metadata reader
         if daemon.metadata_reader:
@@ -1704,8 +1716,24 @@ class BetterAirPlayReceiverProvider(PluginProvider):
 
         :param daemon: The receiver daemon the state change originates from.
         :param play_state: The new play state ("playing", "flushed", "resumed", "paused",
-            "unpaused", "ended" or "stopped").
+            "unpaused", "began", "ended" or "stopped").
         """
+        if daemon.stream_paused and play_state in ("began", "playing", "resumed", "unpaused"):
+            # paused by ending its stream: the next stream (or sound) is the resume
+            self.logger.info("AirPlay sender on '%s' streams again", daemon.airplay_name)
+            daemon.stream_paused = False
+            self._cancel_pending_end(daemon)
+            self._on_sender_resumed(daemon)
+            return
+        if play_state == "began":
+            # a new stream right after the last one ended (no pause)
+            self._cancel_pending_end(daemon)
+            return
+        if play_state == "ended":
+            # a pause (AirPlay 2 realtime) or a disconnect: the connection tells them apart
+            self._cancel_pending_end(daemon)
+            daemon.pending_end_task = self.mass.create_task(self._after_stream_end(daemon))
+            return
         # AirPlay 2 pauses with the play rate, which a seek leaves alone: no wait needed
         pause_delay = FLUSH_PAUSE_DELAY
         if play_state in ("paused", "unpaused"):
@@ -1738,17 +1766,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 self._pause_after_flush(daemon, player_id, delay=pause_delay)
             )
             return
-        if play_state == "ended":
-            if not daemon.sender_paused:
-                # the active state ends after the idle timeout, which ends the session
-                return
-            # paused, the session lasts until the client disconnects
-            self.logger.info(
-                "AirPlay sender on '%s' disconnected while paused", daemon.airplay_name
-            )
-            daemon.sender_paused = False
-            play_state = "stopped"
-        elif play_state == "stopped" and daemon.sender_paused and daemon.client_active:
+        if play_state == "stopped" and daemon.sender_paused and daemon.client_active:
             # no audio for the idle timeout because the client paused: the player stays
             # paused, and a resume plays on where it paused
             self.logger.info(
@@ -1757,15 +1775,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             )
             return
         if play_state == "resumed":
-            daemon.sender_paused = False
-            if daemon.pending_pause_task is not None and not daemon.pending_pause_task.done():
-                self.logger.info(
-                    "AirPlay sender on '%s' resumed at once, the player plays on",
-                    daemon.airplay_name,
-                )
-            self._cancel_pending_pause(daemon)
-            self._on_stream_start(daemon)
-            self._resume_playback(daemon)
+            self._on_sender_resumed(daemon)
             return
         if play_state == "playing":
             daemon.sender_paused = False
@@ -1794,6 +1804,8 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         elif play_state == "stopped":
             self.logger.info("AirPlay playback stopped")
             daemon.sender_paused = False
+            daemon.stream_paused = False
+            self._cancel_pending_end(daemon)
             # the next session reports its own stream type
             daemon.airplay2_session = False
             self._cancel_pending_pause(daemon)
@@ -1818,6 +1830,82 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 daemon.pending_stop_task = self.mass.create_task(
                     self.mass.players.cmd_stop(current_player_id)
                 )
+
+    def _on_sender_resumed(self, daemon: _ReceiverDaemon) -> None:
+        """Play on where the AirPlay client paused, now that it resumed."""
+        daemon.sender_paused = False
+        if daemon.pending_pause_task is not None and not daemon.pending_pause_task.done():
+            self.logger.info(
+                "AirPlay sender on '%s' resumed at once, the player plays on",
+                daemon.airplay_name,
+            )
+        self._cancel_pending_pause(daemon)
+        self._on_stream_start(daemon)
+        self._resume_playback(daemon)
+
+    async def _after_stream_end(self, daemon: _ReceiverDaemon) -> None:
+        """
+        Tell a pause from a disconnect once the stream of an AirPlay client ended.
+
+        An AirPlay 2 client streaming in realtime pauses by ending its stream and keeps its
+        connection; a disconnect closes the connection. Watches the connection of a paused
+        client, so a disconnect during the pause ends the session.
+        """
+        await asyncio.sleep(STREAM_END_CHECK_DELAY)
+        connected = await self._sender_connected(daemon)
+        if connected is None:
+            # the connection can not be seen: only a paused client's stream end is its end
+            daemon.pending_end_task = None
+            if daemon.sender_paused:
+                self._end_paused_session(daemon)
+            return
+        if not connected:
+            daemon.pending_end_task = None
+            if daemon.sender_paused or daemon.client_active:
+                self.logger.info("AirPlay sender on '%s' disconnected", daemon.airplay_name)
+                self._end_paused_session(daemon)
+            return
+        if not daemon.sender_paused:
+            if not daemon.client_active:
+                daemon.pending_end_task = None
+                return
+            self.logger.info(
+                "AirPlay sender on '%s' ended its stream but stays connected: it paused",
+                daemon.airplay_name,
+            )
+            daemon.stream_paused = True
+            self._handle_play_state_change(daemon, "paused")
+        while daemon.sender_paused:
+            await asyncio.sleep(PAUSED_CONNECTION_POLL)
+            if not daemon.sender_paused:
+                break
+            if await self._sender_connected(daemon) is False:
+                daemon.pending_end_task = None
+                self.logger.info(
+                    "AirPlay sender on '%s' disconnected while paused", daemon.airplay_name
+                )
+                self._end_paused_session(daemon)
+                return
+        daemon.pending_end_task = None
+
+    def _end_paused_session(self, daemon: _ReceiverDaemon) -> None:
+        """End the session of an AirPlay client that disconnected (also while paused)."""
+        daemon.sender_paused = False
+        daemon.stream_paused = False
+        self._handle_play_state_change(daemon, "stopped")
+
+    async def _sender_connected(self, daemon: _ReceiverDaemon) -> bool | None:
+        """Tell whether an AirPlay client is connected to a receiver; None if unknown."""
+        tables = await asyncio.to_thread(read_tcp_tables)
+        if tables is None:
+            return None
+        return has_established_connection(tables, daemon.port)
+
+    def _cancel_pending_end(self, daemon: _ReceiverDaemon) -> None:
+        """Stop telling a pause from a disconnect after a stream ended (and the watch)."""
+        if daemon.pending_end_task is not None:
+            daemon.pending_end_task.cancel()
+            daemon.pending_end_task = None
 
     def _resume_playback(self, daemon: _ReceiverDaemon) -> None:
         """

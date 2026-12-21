@@ -397,7 +397,7 @@ async def test_a_realtime_pause_ends_the_stream(plugin: Any) -> None:
     await _settle()
     assert diele.stream_paused
     assert diele.sender_paused
-    await diele.pending_pause_task
+    # AirPlay 2 pauses at once
     assert plugin.mass.players.calls[-1] == ("pause", "syncgroup_1", "diele")
     # the idle timeout keeps the pause
     plugin._handle_play_state_change(diele, "stopped")
@@ -414,6 +414,7 @@ async def test_a_realtime_pause_ends_the_stream(plugin: Any) -> None:
 async def test_a_realtime_pause_then_disconnect(plugin: Any) -> None:
     diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
     await plugin._apply_rooms()
+    plugin._rooms_changed = lambda: None
     plugin._handle_play_state_change(diele, "ended")
     await _settle()
     assert diele.stream_paused

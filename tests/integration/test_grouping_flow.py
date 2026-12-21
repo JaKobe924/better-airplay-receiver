@@ -118,6 +118,7 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
         pending_end_task=None,
         port=7000,
         realtime_stream=False,
+        last_room_volume=None,
     )
 
 
@@ -548,3 +549,30 @@ async def test_a_pause_from_music_assistant_on_a_realtime_stream(plugin: Any) ->
     await diele.pending_start_task
     assert plugin.started[-1] == ("diele", "syncgroup_1")
     assert len(sent) == 2
+
+
+async def test_the_volume_of_a_grouped_room_reaches_the_sender(plugin: Any) -> None:
+    """While the rooms play as a group, a room's volume moves its slider at the sender."""
+    wohnzimmer = _add(plugin, _daemon("wohnzimmer", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    sent = []
+
+    async def _send_volume_to_sender(daemon: SimpleNamespace, volume: int) -> None:
+        sent.append((daemon.player_id, volume))
+
+    plugin._send_volume_to_sender = _send_volume_to_sender
+    plugin._volume_sync_enabled = lambda daemon: True
+    plugin._stored_ids_of = lambda player_id: {player_id}
+    room = plugin.mass.players.players["wohnzimmer"]
+    room.volume_level = 30
+    plugin._follow_room_volume("wohnzimmer")
+    # an update that leaves the volume alone sends nothing
+    plugin._follow_room_volume("wohnzimmer")
+    room.volume_level = 45
+    plugin._follow_room_volume("wohnzimmer")
+    await _settle()
+    assert sent == [("wohnzimmer", 30), ("wohnzimmer", 45)]
+    # the group's own volume is not a room's
+    await plugin.on_volume_change("wohnzimmer", 80)
+    assert sent == [("wohnzimmer", 30), ("wohnzimmer", 45)]
+    assert wohnzimmer.last_room_volume == 45

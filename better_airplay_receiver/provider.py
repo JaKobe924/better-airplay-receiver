@@ -255,6 +255,8 @@ class _ReceiverDaemon:
     # the volume the sender last reported, and the one we last sent it (with its time),
     # to keep the two volume directions from echoing each other
     last_sender_volume: int | None = None
+    # the volume of the receiver's room last seen while its sender's rooms play as a group
+    last_room_volume: int | None = None
     last_volume_sent: int | None = None
     last_volume_sent_at: float = 0.0
     # the receiver's speaker id at the sender (from its RAOP service name)
@@ -532,9 +534,38 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         if daemon is None or not self._volume_sync_enabled(daemon):
             return
         if self._grouped_sender(daemon) is not None:
-            # the source plays on the sender's group, whose volume is not this room's
+            # the source plays on the sender's group, whose volume is not this room's: the
+            # room's own volume is followed from its player updates (_follow_room_volume)
             return
         await self._send_volume_to_sender(daemon, volume)
+
+    def _follow_room_volume(self, player_id: str) -> None:
+        """
+        Move the sender's slider of a room along with the room's volume.
+
+        While the sender's rooms play as a group, Music Assistant reports volume changes
+        only of the group to the source, so the rooms are followed from their updates; a
+        change of the group's volume changes the rooms' volumes too.
+
+        :param player_id: The connected player that was updated.
+        """
+        player = self.mass.players.get_player(player_id)
+        if player is None or player.volume_level is None:
+            return
+        volume = int(player.volume_level)
+        for stored_id in self._stored_ids_of(player_id):
+            daemon = self._daemons.get(stored_id)
+            if daemon is None or volume == daemon.last_room_volume:
+                continue
+            daemon.last_room_volume = volume
+            if self._grouped_sender(daemon) is None or not self._volume_sync_enabled(daemon):
+                continue
+            self.logger.debug(
+                "Volume of room '%s' changed to %s%%, moving the sender's slider",
+                daemon.airplay_name,
+                volume,
+            )
+            self.mass.create_task(self._send_volume_to_sender(daemon, volume))
 
     async def _send_volume_to_sender(self, daemon: _ReceiverDaemon, volume: int) -> None:
         """
@@ -806,6 +837,8 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                         self._clear_active_player(daemon)
                         await self._stop_receiver(daemon)
             return
+        if event.event == EventType.PLAYER_UPDATED and event.object_id:
+            self._follow_room_volume(event.object_id)
         if came_available and event.object_id:
             # a player that comes back earns a permanently failed daemon a fresh start
             self._failed_player_ids.difference_update(self._stored_ids_of(event.object_id))

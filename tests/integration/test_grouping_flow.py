@@ -163,7 +163,7 @@ def plugin(mass: MusicAssistant, tmp_path: pathlib.Path) -> Any:
 
     instance._start_playback = _start_playback
     instance._on_stream_start = lambda daemon: None
-    instance.instance_id = "better_airplay_receiver"
+    instance.config = SimpleNamespace(instance_id="better_airplay_receiver")
     instance.stopped = []
 
     async def _write_silence(daemon: SimpleNamespace) -> None:

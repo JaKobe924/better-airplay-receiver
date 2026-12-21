@@ -1748,6 +1748,8 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             # only AirPlay 2 clients report the play rate (also when no stream type came
             # with the session, as after an idle timeout within one connection)
             daemon.airplay2_session = True
+            # a stream with a play rate is buffered, not realtime
+            daemon.realtime_stream = False
             pause_delay = 0.0
             play_state = "flushed" if play_state == "paused" else "resumed"
         elif daemon.airplay2_session and play_state in ("flushed", "resumed"):

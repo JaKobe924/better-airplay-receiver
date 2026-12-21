@@ -117,7 +117,7 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
         stream_paused=False,
         pending_end_task=None,
         port=7000,
-        realtime_stream=True,
+        realtime_stream=False,
     )
 
 
@@ -392,6 +392,7 @@ async def test_a_realtime_pause_ends_the_stream(plugin: Any) -> None:
     It stays connected; its next stream resumes where it paused.
     """
     diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    diele.realtime_stream = True
     await plugin._apply_rooms()
     plugin.connected = True
     plugin._handle_play_state_change(diele, "ended")
@@ -417,6 +418,7 @@ async def test_a_realtime_pause_ends_the_stream(plugin: Any) -> None:
 
 async def test_a_realtime_pause_then_disconnect(plugin: Any) -> None:
     diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    diele.realtime_stream = True
     await plugin._apply_rooms()
     plugin._rooms_changed = lambda: None
     plugin._handle_play_state_change(diele, "ended")
@@ -430,6 +432,7 @@ async def test_a_realtime_pause_then_disconnect(plugin: Any) -> None:
 
 async def test_a_new_stream_at_once_is_no_pause(plugin: Any) -> None:
     diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    diele.realtime_stream = True
     await plugin._apply_rooms()
     plugin._handle_play_state_change(diele, "ended")
     plugin._handle_play_state_change(diele, "began")
@@ -519,6 +522,7 @@ async def test_a_pause_from_music_assistant_on_a_realtime_stream(plugin: Any) ->
     from music_assistant_models.enums import SourceControl  # noqa: PLC0415
 
     diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    diele.realtime_stream = True
     await plugin._apply_rooms()
     sent = []
 

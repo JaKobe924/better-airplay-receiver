@@ -1768,10 +1768,20 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             self._on_sender_resumed(daemon)
             return
         if play_state == "began":
-            if not daemon.stream_paused:
-                # a new stream right after the last one ended: no pause, nor a disconnect
-                self._cancel_pending_end(daemon)
-            return
+            if not daemon.client_active:
+                # a client that connects again within the idle timeout of its last
+                # session (ended by its disconnect) gets no new active state: its stream
+                # begins the session
+                self.logger.info(
+                    "AirPlay sender on '%s' streams again after its session ended",
+                    daemon.airplay_name,
+                )
+                play_state = "playing"
+            else:
+                if not daemon.stream_paused:
+                    # a new stream right after the last one ended: no pause, nor a disconnect
+                    self._cancel_pending_end(daemon)
+                return
         if play_state == "ended":
             # a pause (AirPlay 2 realtime) or a disconnect: the connection tells them apart
             self._cancel_pending_end(daemon)

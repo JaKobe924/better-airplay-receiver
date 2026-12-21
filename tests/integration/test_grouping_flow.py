@@ -656,3 +656,18 @@ async def test_a_long_buffered_pause_waits_for_the_play_rate(plugin: Any) -> Non
     plugin._handle_play_state_change(diele, "unpaused")
     await diele.pending_start_task
     assert plugin.started == [("diele", "syncgroup_1"), ("diele", "syncgroup_1")]
+
+
+async def test_connecting_again_within_the_idle_timeout(plugin: Any) -> None:
+    """After a disconnect, a new stream before the idle timeout begins a new session."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    sessions = []
+    plugin._rooms_changed = lambda: sessions.append(diele.client_active)
+    plugin.connected = False
+    plugin._handle_play_state_change(diele, "ended")
+    await diele.pending_end_task
+    assert not diele.client_active
+    # the client connects again: no new active state, only its stream begins
+    plugin._handle_play_state_change(diele, "began")
+    assert diele.client_active
+    assert sessions[-1] is True

@@ -264,6 +264,9 @@ class _ReceiverDaemon:
     remote_pipe: AsyncNamedPipeWriter | None = None
     # the current session is AirPlay 2 (stream type "Realtime" or "Buffered")
     airplay2_session: bool = False
+    # the stream is AirPlay 2 realtime: it has no play rate, its pause ends the stream or
+    # stops the audio, and the refill after it ('prsm') is the resume
+    realtime_stream: bool = False
     # during a session: the task that enlarges the audio pipe and samples its fill level
     pipe_task: asyncio.Task[None] | None = None
     # the audio pipe could not be enlarged (warned once)
@@ -515,7 +518,9 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             raise UnsupportedFeaturedException(f"AirPlay senders can not handle {action}")
         await self._send_remote_command(daemon, command)
         if action == SourceControl.PAUSE and (player_id := daemon.in_use_by_player):
-            # paused from Music Assistant: show it at once instead of after the flush delay
+            # paused from Music Assistant: show it at once instead of after the flush delay;
+            # the client's next audio resumes it (a realtime stream reports no pause)
+            daemon.sender_paused = True
             self._cancel_pending_pause(daemon)
             daemon.pending_pause_task = self.mass.create_task(
                 self._pause_after_flush(daemon, player_id, delay=0)
@@ -1666,6 +1671,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             if daemon.session_diagnostics is not None:
                 daemon.session_diagnostics.stream_type = metadata["stream_type"]
             airplay2_session = metadata["stream_type"] in AIRPLAY2_STREAM_TYPES
+            daemon.realtime_stream = metadata["stream_type"] == "Realtime"
             if airplay2_session != daemon.airplay2_session:
                 daemon.airplay2_session = airplay2_session
                 if self._uses_remote_pipe(daemon):
@@ -1718,16 +1724,18 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         :param play_state: The new play state ("playing", "flushed", "resumed", "paused",
             "unpaused", "began", "ended" or "stopped").
         """
-        if daemon.stream_paused and play_state in ("began", "playing", "resumed", "unpaused"):
-            # paused by ending its stream: the next stream (or sound) is the resume
+        if daemon.stream_paused and play_state in ("playing", "resumed", "unpaused"):
+            # paused by ending its stream: the audio of the next stream is the resume (a
+            # paused client can set up its next stream before it plays on)
             self.logger.info("AirPlay sender on '%s' streams again", daemon.airplay_name)
             daemon.stream_paused = False
             self._cancel_pending_end(daemon)
             self._on_sender_resumed(daemon)
             return
         if play_state == "began":
-            # a new stream right after the last one ended (no pause)
-            self._cancel_pending_end(daemon)
+            if not daemon.stream_paused:
+                # a new stream right after the last one ended: no pause, nor a disconnect
+                self._cancel_pending_end(daemon)
             return
         if play_state == "ended":
             # a pause (AirPlay 2 realtime) or a disconnect: the connection tells them apart
@@ -1745,6 +1753,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         elif daemon.airplay2_session and play_state in ("flushed", "resumed"):
             # an AirPlay 2 client flushes when it pauses or seeks, and the refill after a
             # flush ('prsm') comes while it is still paused: neither is a pause or resume
+            if play_state == "resumed" and daemon.sender_paused and daemon.realtime_stream:
+                # a realtime stream has no play rate: its audio after a pause is the resume
+                self._on_sender_resumed(daemon)
+                return
             if play_state == "resumed" and not daemon.sender_paused:
                 # after a seek: what waits in the pipe is from before
                 self._on_stream_start(daemon)

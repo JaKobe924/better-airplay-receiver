@@ -117,6 +117,7 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
         stream_paused=False,
         pending_end_task=None,
         port=7000,
+        realtime_stream=True,
     )
 
 
@@ -402,8 +403,11 @@ async def test_a_realtime_pause_ends_the_stream(plugin: Any) -> None:
     # the idle timeout keeps the pause
     plugin._handle_play_state_change(diele, "stopped")
     assert plugin.stopped == []
-    # the next stream resumes it
+    # the next stream can be set up while still paused: its audio resumes it
     plugin._handle_play_state_change(diele, "began")
+    assert diele.stream_paused
+    assert plugin.started == [("diele", "syncgroup_1")]
+    plugin._handle_play_state_change(diele, "resumed")
     assert not diele.stream_paused
     assert not diele.sender_paused
     assert diele.pending_end_task is None
@@ -504,3 +508,39 @@ async def test_group_rooms_entry(mass: MusicAssistant) -> None:
     del mass
     entry = next(e for e in latency_config_entries() if e.key == "group_rooms")
     assert entry.default_value is True
+
+
+async def test_a_pause_from_music_assistant_on_a_realtime_stream(plugin: Any) -> None:
+    """
+    Paused from Music Assistant, a realtime client restarts its stream at once.
+
+    The new stream stays silent until Music Assistant plays on; its audio resumes.
+    """
+    from music_assistant_models.enums import SourceControl  # noqa: PLC0415
+
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    sent = []
+
+    async def _send_remote_command(daemon: SimpleNamespace, command: str) -> None:
+        sent.append(command)
+
+    plugin._send_remote_command = _send_remote_command
+    await plugin.on_source_control("diele", SourceControl.PAUSE)
+    await _settle()
+    assert plugin.mass.players.calls[-1] == ("pause", "syncgroup_1", "diele")
+    assert diele.sender_paused
+    # the client ends its stream and sets up the next one at once
+    plugin._handle_play_state_change(diele, "ended")
+    plugin._handle_play_state_change(diele, "began")
+    await _settle()
+    assert diele.pending_end_task is None
+    assert plugin.started == [("diele", "syncgroup_1")]
+    # Music Assistant plays on: the client's audio comes again
+    diele.in_use_by_player = None
+    await plugin.on_source_control("diele", SourceControl.PLAY)
+    plugin._handle_play_state_change(diele, "resumed")
+    assert not diele.sender_paused
+    await diele.pending_start_task
+    assert plugin.started[-1] == ("diele", "syncgroup_1")
+    assert len(sent) == 2

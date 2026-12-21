@@ -1703,9 +1703,19 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         Handle the start, pause, resume or end of an AirPlay client's playback.
 
         :param daemon: The receiver daemon the state change originates from.
-        :param play_state: The new play state ("playing", "flushed", "resumed", "ended" or
-            "stopped").
+        :param play_state: The new play state ("playing", "flushed", "resumed", "paused",
+            "unpaused", "ended" or "stopped").
         """
+        if play_state in ("paused", "unpaused"):
+            # AirPlay 2: the play rate tells pause and resume
+            play_state = "flushed" if play_state == "paused" else "resumed"
+        elif daemon.airplay2_session and play_state in ("flushed", "resumed"):
+            # an AirPlay 2 client flushes when it pauses or seeks, and the refill after a
+            # flush ('prsm') comes while it is still paused: neither is a pause or resume
+            if play_state == "resumed" and not daemon.sender_paused:
+                # after a seek: what waits in the pipe is from before
+                self._on_stream_start(daemon)
+            return
         if play_state == "flushed":
             daemon.sender_paused = True
             if daemon.follower or daemon.pending_pause_task is not None:

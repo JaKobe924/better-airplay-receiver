@@ -314,16 +314,15 @@ class MetadataReader:
                 self.on_metadata({"play_state": "ended"})
             return
 
-        # A flush stops the audio: the client paused, or it seeks and resumes right away.
-        # AirPlay 2 clients pause and resume by setting the play rate ('paus'/'pres').
-        if item_type == "ssnc" and code in ("pfls", "paus"):
+        # A flush stops the audio: the client paused, or it seeks and resumes right away;
+        # 'prsm' follows once the buffer filled again after a flush.
+        # AirPlay 2 clients pause and resume by setting the play rate ('paus'/'pres'); they
+        # flush when they pause too, and 'prsm' then comes while still paused.
+        states = {"pfls": "flushed", "prsm": "resumed", "paus": "paused", "pres": "unpaused"}
+        if item_type == "ssnc" and code in states:
+            self.logger.debug("Play state item '%s'", code)
             if self.on_metadata:
-                self.on_metadata({"play_state": "flushed"})
-            return
-
-        if item_type == "ssnc" and code in ("prsm", "pres"):
-            if self.on_metadata:
-                self.on_metadata({"play_state": "resumed"})
+                self.on_metadata({"play_state": states[code]})
             return
 
         # Parse core metadata (from iTunes/iOS)

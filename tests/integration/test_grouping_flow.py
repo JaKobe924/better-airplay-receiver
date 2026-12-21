@@ -295,9 +295,13 @@ async def test_a_long_pause_keeps_the_group(plugin: Any) -> None:
     await plugin._apply_rooms()
     players = plugin.mass.players
 
-    # every room of the iPhone pauses; only the leader pauses the group
-    plugin._handle_play_state_change(diele, "flushed")
-    plugin._handle_play_state_change(wohnzimmer, "flushed")
+    # every room of the iPhone pauses; only the leader pauses the group. The iPhone
+    # flushes as it pauses, and the refill after the flush is no resume
+    for daemon in (diele, wohnzimmer):
+        plugin._handle_play_state_change(daemon, "paused")
+        plugin._handle_play_state_change(daemon, "flushed")
+        plugin._handle_play_state_change(daemon, "resumed")
+    assert diele.sender_paused and wohnzimmer.sender_paused
     assert wohnzimmer.pending_pause_task is None
     diele.pending_pause_task.cancel()
     diele.pending_pause_task = None
@@ -312,8 +316,8 @@ async def test_a_long_pause_keeps_the_group(plugin: Any) -> None:
     assert ("remove", "syncgroup_1") not in players.calls
 
     # the resume plays on the group again
-    plugin._handle_play_state_change(diele, "resumed")
-    plugin._handle_play_state_change(wohnzimmer, "resumed")
+    plugin._handle_play_state_change(diele, "unpaused")
+    plugin._handle_play_state_change(wohnzimmer, "unpaused")
     await asyncio.sleep(0)
     assert plugin.started[-1] == ("diele", "syncgroup_1")
     assert diele.sender_paused is False
@@ -325,7 +329,7 @@ async def test_a_disconnect_while_paused_ends_the_session(plugin: Any) -> None:
     # the play stream of a playing sender ends: the idle timeout decides, as before
     plugin._handle_play_state_change(diele, "ended")
     assert diele.client_active
-    plugin._handle_play_state_change(diele, "flushed")
+    plugin._handle_play_state_change(diele, "paused")
     plugin._cancel_pending_pause(diele)
     plugin._handle_play_state_change(diele, "stopped")
     assert diele.client_active
@@ -339,7 +343,9 @@ async def test_the_pause_of_a_group_whose_stream_restarts(plugin: Any) -> None:
     """While no stream claims the source, the player it was started on is paused."""
     diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
     diele.active_player_id = "syncgroup_1"
-    plugin._handle_play_state_change(diele, "flushed")
+    # an AirPlay 1 client pauses with a flush
+    diele.airplay2_session = False
+    plugin._handle_play_state_change(diele, "paused")
     assert diele.pending_pause_task is not None
     diele.pending_pause_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):

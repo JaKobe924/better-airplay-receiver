@@ -160,6 +160,9 @@ AUDIO_PIPE_READER_TIMEOUT = 1.0
 FLUSH_PAUSE_DELAY = 2.0
 # seconds after a stream ended before its connection is checked (a disconnect closes it)
 STREAM_END_CHECK_DELAY = 1.0
+# a realtime client that is paused from Music Assistant ends its stream about 2.5 s later: a
+# stream still open after this many seconds means that it plays on already
+REALTIME_PAUSE_CHECK = 4.0
 # seconds between the checks of the connection of a sender paused by ending its stream
 PAUSED_CONNECTION_POLL = 5.0
 # seconds a volume the sender reports is taken as the echo of a volume we sent it
@@ -247,6 +250,9 @@ class _ReceiverDaemon:
     sender_paused: bool = False
     # the pause is an ended stream (AirPlay 2 realtime): the next stream resumes it
     stream_paused: bool = False
+    # paused from Music Assistant while the realtime stream is still open: a client that plays
+    # on before it ends the stream goes on in it, and reports nothing (identifies the pause)
+    open_stream_pause: object | None = None
     # after a stream ended: tells a pause from a disconnect, and watches the paused connection
     pending_end_task: asyncio.Task[None] | None = None
     first_volume_event_received: bool = False  # Track if we've received the first volume event
@@ -530,12 +536,34 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         if command is None:
             raise UnsupportedFeaturedException(f"AirPlay senders can not handle {action}")
         await self._send_remote_command(daemon, command)
+        if action == SourceControl.PLAY and daemon.open_stream_pause is not None:
+            # played on before the client ended its stream: no event will tell
+            self._on_sender_resumed(daemon)
+            return
         if action == SourceControl.PAUSE and (player_id := daemon.in_use_by_player):
             # paused from Music Assistant: show it at once instead of after the flush delay;
             # the client's next audio resumes it (a realtime stream reports no pause)
+            if daemon.realtime_stream and not daemon.sender_paused:
+                daemon.open_stream_pause = pause = object()
+                self.mass.call_later(REALTIME_PAUSE_CHECK, self._check_open_stream, daemon, pause)
             daemon.sender_paused = True
             self._cancel_pending_pause(daemon)
             self._schedule_pause(daemon, player_id, delay=0)
+
+    def _check_open_stream(self, daemon: _ReceiverDaemon, pause: object) -> None:
+        """
+        Play on when a realtime client did not end its stream after a pause.
+
+        :param daemon: The receiver that was paused from Music Assistant.
+        :param pause: The pause to check; a later one has its own check.
+        """
+        if daemon.open_stream_pause is not pause or daemon.stop_called or not daemon.client_active:
+            return
+        self.logger.info(
+            "AirPlay sender on '%s' kept its stream after the pause: it plays on",
+            daemon.airplay_name,
+        )
+        self._on_sender_resumed(daemon)
 
     async def on_volume_change(self, source_id: str, volume: int) -> None:
         """Move the volume slider of the AirPlay sender along with the player's volume."""
@@ -1814,6 +1842,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 return
         if play_state == "ended":
             # a pause (AirPlay 2 realtime) or a disconnect: the connection tells them apart
+            daemon.open_stream_pause = None
             self._cancel_pending_end(daemon)
             daemon.pending_end_task = self.mass.create_task(self._after_stream_end(daemon))
             return
@@ -1899,6 +1928,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             self.logger.info("AirPlay playback stopped")
             daemon.sender_paused = False
             daemon.stream_paused = False
+            daemon.open_stream_pause = None
             self._cancel_pending_end(daemon)
             # the next session reports its own stream type
             daemon.airplay2_session = False
@@ -1961,6 +1991,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
     def _on_sender_resumed(self, daemon: _ReceiverDaemon) -> None:
         """Play on where the AirPlay client paused, now that it resumed."""
         daemon.sender_paused = False
+        daemon.open_stream_pause = None
         if daemon.pending_pause_task is not None and not daemon.pending_pause_task.done():
             self.logger.info(
                 "AirPlay sender on '%s' resumed at once, the player plays on",

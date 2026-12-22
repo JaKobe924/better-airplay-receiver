@@ -128,6 +128,7 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
         last_sender_change_at=0.0,
         last_volume_sent=None,
         last_volume_sent_at=0.0,
+        open_stream_pause=None,
         metadata_reader=None,
         stream_metadata=SimpleNamespace(title="Song", description="AirPlay: Test"),
     )
@@ -161,15 +162,19 @@ def plugin(mass: MusicAssistant, tmp_path: pathlib.Path) -> Any:
             "schlafzimmer": _player("schlafzimmer"),
         }
     )
+    delayed: list[tuple[Any, tuple[Any, ...]]] = []
     instance = object.__new__(provider.BetterAirPlayReceiverProvider)
     instance.mass = SimpleNamespace(
         players=players,
         providers=[SimpleNamespace(domain="sync_group", instance_id="sync_group")],
         create_task=_create_task,
+        # delayed calls, to be run by the test
+        call_later=lambda delay, target, *args: delayed.append((target, args)),
     )
     instance.logger = SimpleNamespace(
         info=lambda *a: None, warning=lambda *a: None, debug=lambda *a: None
     )
+    instance.delayed = delayed
     instance._group_rooms = True
     instance._senders = {}
     instance._daemons = {}
@@ -833,3 +838,57 @@ async def test_a_crash_of_shairport_sync_ends_the_session(plugin: Any) -> None:
     assert settled == [True]
     assert diele.runner_error_count == 4
     assert diele.stream_metadata.title == ""
+
+
+@pytest.mark.parametrize("played_on_at", ["music_assistant", "client"])
+async def test_playing_on_before_a_realtime_stream_ends(plugin: Any, played_on_at: str) -> None:
+    """
+    A realtime client ends its stream seconds after a pause from Music Assistant.
+
+    Played on before that, it goes on in the same stream and reports nothing.
+    """
+    from music_assistant_models.enums import SourceControl  # noqa: PLC0415
+
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    diele.realtime_stream = True
+    await plugin._apply_rooms()
+
+    async def _send_remote_command(daemon: SimpleNamespace, command: str) -> None:
+        return None
+
+    plugin._send_remote_command = _send_remote_command
+    await plugin.on_source_control("diele", SourceControl.PAUSE)
+    await _settle()
+    assert diele.sender_paused
+    if played_on_at == "music_assistant":
+        await plugin.on_source_control("diele", SourceControl.PLAY)
+        await _settle()
+        assert len(plugin.started) == 2
+    # the check after the pause: the stream is still open, so the client plays
+    for target, args in plugin.delayed:
+        target(*args)
+    await _settle()
+    assert not diele.sender_paused
+    assert plugin.started == [("diele", "syncgroup_1"), ("diele", "syncgroup_1")]
+
+
+async def test_a_pause_that_ends_the_stream_stays(plugin: Any) -> None:
+    from music_assistant_models.enums import SourceControl  # noqa: PLC0415
+
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    diele.realtime_stream = True
+    await plugin._apply_rooms()
+
+    async def _send_remote_command(daemon: SimpleNamespace, command: str) -> None:
+        return None
+
+    plugin._send_remote_command = _send_remote_command
+    await plugin.on_source_control("diele", SourceControl.PAUSE)
+    plugin._handle_play_state_change(diele, "ended")
+    await _settle()
+    for target, args in plugin.delayed:
+        target(*args)
+    await _settle()
+    assert diele.sender_paused
+    assert plugin.started == [("diele", "syncgroup_1")]
+    plugin._cancel_pending_end(diele)

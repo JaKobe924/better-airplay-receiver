@@ -166,6 +166,12 @@ PAUSED_CONNECTION_POLL = 5.0
 VOLUME_ECHO_WINDOW = 3.0
 # seconds in which every volume the sender reports is taken as a step of the change we sent
 VOLUME_STEP_WINDOW = 1.5
+# seconds a resume or pause waits for a playback start that is under way
+START_WAIT_TIMEOUT = 15.0
+# a shairport-sync that ran this many seconds started fine: earlier failures no longer count
+STABLE_RUNTIME = 600.0
+# seconds after a session began in which the volumes the sender reports are its initial ones
+VOLUME_START_WINDOW = 2.0
 # NQPTP binds its ports right away: an exit within this many seconds is a failed start
 NQPTP_STARTUP_CHECK = 1.5
 # seconds before an NQPTP that exited while the plugin runs is started again
@@ -214,6 +220,7 @@ class _ReceiverDaemon:
     started: asyncio.Event = field(default_factory=asyncio.Event)
     metadata_reader: MetadataReader | None = None
     runner_error_count: int = 0
+    runner_started_at: float = 0.0
     stop_called: bool = False
     # Currently active player (the one currently playing or selected)
     active_player_id: str | None = None
@@ -261,6 +268,8 @@ class _ReceiverDaemon:
     last_room_volume: int | None = None
     last_volume_sent: int | None = None
     last_volume_sent_at: float = 0.0
+    # when the sender last changed the player's volume, whose updates then trail behind
+    last_sender_change_at: float = 0.0
     # the receiver's speaker id at the sender (from its RAOP service name)
     speaker_id: int | None = None
     # AirPlay 2 build: remote control commands for shairport-sync, which controls AirPlay 2
@@ -303,7 +312,7 @@ class _ReceiverDaemon:
 
 
 class BetterAirPlayReceiverProvider(PluginProvider):
-    """AirPlay 1 receiver plugin with adjustable latency."""
+    """AirPlay 1 and 2 receiver plugin: a receiver per connected player."""
 
     reload_on_streams_network_change = True
 
@@ -526,9 +535,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             # the client's next audio resumes it (a realtime stream reports no pause)
             daemon.sender_paused = True
             self._cancel_pending_pause(daemon)
-            daemon.pending_pause_task = self.mass.create_task(
-                self._pause_after_flush(daemon, player_id, delay=0)
-            )
+            self._schedule_pause(daemon, player_id, delay=0)
 
     async def on_volume_change(self, source_id: str, volume: int) -> None:
         """Move the volume slider of the AirPlay sender along with the player's volume."""
@@ -579,8 +586,12 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         if volume == daemon.last_sender_volume:
             # the sender is there already (the change came from it)
             return
+        if time.monotonic() - daemon.last_sender_change_at < VOLUME_STEP_WINDOW:
+            # the slider moves at the sender: the player still reports the steps before the
+            # last one, which would pull the slider back
+            return
         daemon.last_volume_sent = volume
-        daemon.last_volume_sent_at = time.time()
+        daemon.last_volume_sent_at = time.monotonic()
         if not self._remote_control_enabled or daemon.remote is None:
             return
         if self._uses_remote_pipe(daemon):
@@ -1046,6 +1057,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 daemon.pending_stop_task,
                 daemon.pending_start_task,
                 daemon.pending_pause_task,
+                daemon.pausing_task,
                 daemon.pending_end_task,
             )
             if task and not task.done()
@@ -1053,11 +1065,13 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         for pending_task in pending_tasks:
             pending_task.cancel()
         for pending_task in pending_tasks:
-            with suppress(asyncio.CancelledError):
+            # (a task that failed must not cut the teardown short)
+            with suppress(Exception, asyncio.CancelledError):
                 await pending_task
         daemon.pending_stop_task = None
         daemon.pending_start_task = None
         daemon.pending_pause_task = None
+        daemon.pausing_task = None
         daemon.pending_end_task = None
 
         # Stop metadata reader
@@ -1079,6 +1093,12 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         # Reset the shairport process reference
         daemon.shairport_proc = None
         daemon.started.clear()
+
+        if daemon.client_active:
+            # stopped in the middle of a session: its sender's group goes on without this room
+            daemon.client_active = False
+            if self._group_rooms and not self._unload_called:
+                self._rooms_changed()
 
     async def _give_up_receiver(self, daemon: _ReceiverDaemon, error: str) -> None:
         """
@@ -1134,6 +1154,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 daemon.config_file,
             ]
             daemon.shairport_starting = True
+            daemon.runner_started_at = time.monotonic()
             daemon.shairport_proc = shairport = AsyncProcess(
                 args, stderr=True, name=f"shairport-sync[{daemon.airplay_name}]"
             )
@@ -1189,6 +1210,12 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         if daemon.stop_called:
             # deliberately stopped (unload, rename restart or player removal)
             return
+        if daemon.client_active:
+            # it can not report the end of the session any more: without this the next
+            # session would count as this one going on, and never start to play
+            self._end_session(daemon)
+        if time.monotonic() - daemon.runner_started_at > STABLE_RUNTIME:
+            daemon.runner_error_count = 0
         if not daemon.started.is_set():
             # the binary produced no output at all: an environment-level problem
             # every receiver would hit alike
@@ -1732,7 +1759,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             return
 
         # Handle volume changes from AirPlay client
-        if "volume" in metadata and self._volume_player(daemon):
+        if "volume" in metadata:
             self._handle_volume_change(daemon, metadata["volume"])
 
         # Update source metadata fields
@@ -1767,6 +1794,9 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             self._cancel_pending_end(daemon)
             self._on_sender_resumed(daemon)
             return
+        if play_state == "stopped" and not daemon.client_active:
+            # the idle timeout after a disconnect, which ended the session already
+            return
         if play_state == "began":
             if not daemon.client_active:
                 # a client that connects again within the idle timeout of its last
@@ -1792,7 +1822,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         if play_state in ("paused", "unpaused"):
             # only AirPlay 2 clients report the play rate (also when no stream type came
             # with the session, as after an idle timeout within one connection)
-            daemon.airplay2_session = True
+            if not daemon.airplay2_session:
+                daemon.airplay2_session = True
+                # it is controlled through shairport-sync now
+                self._refresh_source_caps(daemon)
             # a stream with a play rate is buffered, not realtime
             daemon.realtime_stream = False
             pause_delay = 0.0
@@ -1809,21 +1842,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 self._on_stream_start(daemon)
             return
         if play_state == "flushed":
-            daemon.sender_paused = True
-            if daemon.follower or daemon.pending_pause_task is not None:
-                # a follower's audio plays nowhere: the leader's pause pauses the group
-                return
-            # the player the source plays on; while its stream restarts (a group that
-            # changes) only the player it was started on is known
-            player_id = daemon.in_use_by_player or daemon.active_player_id
-            if player_id is None:
-                self.logger.info(
-                    "AirPlay sender on '%s' paused, no player plays it", daemon.airplay_name
-                )
-                return
-            daemon.pending_pause_task = self.mass.create_task(
-                self._pause_after_flush(daemon, player_id, delay=pause_delay)
-            )
+            self._on_sender_paused(daemon, pause_delay)
             return
         if play_state == "stopped" and daemon.sender_paused and daemon.client_active:
             # no audio for the idle timeout because the client paused: the player stays
@@ -1840,10 +1859,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             if daemon.sender_paused and daemon.client_active:
                 # the active state begins again after the idle timeout of a pause, when the
                 # client plays on
-                if daemon.realtime_stream:
-                    # a realtime client plays on: resume now, as its audio ('prsm') only
-                    # comes once the player reads the pipe again (Music Assistant stops
-                    # reading once its pause timed out)
+                if daemon.realtime_stream or not daemon.airplay2_session:
+                    # a realtime or classic client plays on: resume now, as its audio
+                    # ('prsm') only comes once the player reads the pipe again (Music
+                    # Assistant stops reading once its pause timed out)
                     self.logger.info(
                         "AirPlay sender on '%s' is active again: it plays on",
                         daemon.airplay_name,
@@ -1856,8 +1875,6 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 )
                 return
             daemon.sender_paused = False
-            # Reset volume event flag for new playback session
-            daemon.first_volume_event_received = False
             self._set_client_active(daemon, True)
             self._on_stream_start(daemon)
             # a new client session replaces a start that still waits for its player
@@ -1908,6 +1925,39 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                     self.mass.players.cmd_stop(current_player_id)
                 )
 
+    def _on_sender_paused(self, daemon: _ReceiverDaemon, delay: float) -> None:
+        """
+        Pause the player of a receiver whose AirPlay client paused.
+
+        :param daemon: The receiver whose AirPlay client paused.
+        :param delay: Seconds to wait for a resume first.
+        """
+        already_paused = daemon.sender_paused
+        daemon.sender_paused = True
+        if daemon.follower or daemon.pending_pause_task is not None:
+            # a follower's audio plays nowhere: the leader's pause pauses the group
+            return
+        # the player the source plays on; while its stream restarts (a group that
+        # changes) only the player it was started on is known
+        player_id = daemon.in_use_by_player or daemon.active_player_id
+        if player_id is None:
+            self.logger.info(
+                "AirPlay sender on '%s' paused, no player plays it", daemon.airplay_name
+            )
+            return
+        if already_paused and daemon.paused_player_id == player_id:
+            # e.g. the client confirms a pause that came from Music Assistant
+            return
+        self._schedule_pause(daemon, player_id, delay)
+
+    def _schedule_pause(self, daemon: _ReceiverDaemon, player_id: str, delay: float) -> None:
+        """Pause a player, after a delay in which a resume of the AirPlay client cancels it."""
+        # the task starts right here: without a delay the pause is under way already, which a
+        # resume must not cancel but wait for (see pausing_task)
+        task = self.mass.create_task(self._pause_after_flush(daemon, player_id, delay=delay))
+        if delay:
+            daemon.pending_pause_task = task
+
     def _on_sender_resumed(self, daemon: _ReceiverDaemon) -> None:
         """Play on where the AirPlay client paused, now that it resumed."""
         daemon.sender_paused = False
@@ -1934,13 +1984,13 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             # the connection can not be seen: only a paused client's stream end is its end
             daemon.pending_end_task = None
             if daemon.sender_paused:
-                self._end_paused_session(daemon)
+                self._end_session(daemon)
             return
         if not connected:
             daemon.pending_end_task = None
             if daemon.sender_paused or daemon.client_active:
                 self.logger.info("AirPlay sender on '%s' disconnected", daemon.airplay_name)
-                self._end_paused_session(daemon)
+                self._end_session(daemon)
             return
         if not daemon.sender_paused:
             if not daemon.client_active:
@@ -1951,7 +2001,7 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 daemon.airplay_name,
             )
             daemon.stream_paused = True
-            self._handle_play_state_change(daemon, "paused")
+            self._on_sender_paused(daemon, 0.0)
         while daemon.sender_paused:
             await asyncio.sleep(PAUSED_CONNECTION_POLL)
             if not daemon.sender_paused:
@@ -1961,15 +2011,21 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 self.logger.info(
                     "AirPlay sender on '%s' disconnected while paused", daemon.airplay_name
                 )
-                self._end_paused_session(daemon)
+                self._end_session(daemon)
                 return
         daemon.pending_end_task = None
 
-    def _end_paused_session(self, daemon: _ReceiverDaemon) -> None:
+    def _end_session(self, daemon: _ReceiverDaemon) -> None:
         """End the session of an AirPlay client that disconnected (also while paused)."""
         daemon.sender_paused = False
         daemon.stream_paused = False
         self._handle_play_state_change(daemon, "stopped")
+        # the next client may send no title or cover: do not show those of this one
+        daemon.stream_metadata = StreamMetadata(
+            title="", description=daemon.stream_metadata.description
+        )
+        if daemon.metadata_reader is not None:
+            daemon.metadata_reader.cover_art_bytes = None
 
     async def _sender_connected(self, daemon: _ReceiverDaemon) -> bool | None:
         """Tell whether an AirPlay client is connected to a receiver; None if unknown."""
@@ -2020,9 +2076,19 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         for task, what in ((pausing, "pause"), (previous, "start")):
             if task is not None and not task.done():
                 self.logger.info("Resuming on %s once the %s under way is done", player_id, what)
-                with suppress(Exception, asyncio.CancelledError):
-                    await asyncio.shield(task)
+                await self._wait_for_task(task)
+        if not daemon.client_active:
+            return
+        if daemon.sender_paused:
+            # paused again meanwhile: the next resume plays on
+            if daemon.paused_player_id is None:
+                daemon.paused_player_id = player_id
+            return
         await self._start_playback(daemon, player_id)
+
+    async def _wait_for_task(self, task: asyncio.Task[None]) -> None:
+        """Wait until a start or a pause under way is done, however it ends, within limits."""
+        await asyncio.wait({task}, timeout=START_WAIT_TIMEOUT)
 
     async def _pause_after_flush(
         self, daemon: _ReceiverDaemon, player_id: str, delay: float = FLUSH_PAUSE_DELAY
@@ -2052,6 +2118,21 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         # a resume that comes while Music Assistant still pauses waits for the pause, else
         # the pause could land after the resume and leave the player paused
         daemon.pausing_task = asyncio.current_task()
+        try:
+            await self._pause_player(daemon, player_id)
+        finally:
+            if daemon.pausing_task is asyncio.current_task():
+                daemon.pausing_task = None
+
+    async def _pause_player(self, daemon: _ReceiverDaemon, player_id: str) -> None:
+        """Pause a player in Music Assistant, once a start under way went through."""
+        start = daemon.pending_start_task
+        if start is not None and not start.done():
+            # else the start could land after the pause, and leave the player playing
+            await self._wait_for_task(start)
+            if not daemon.sender_paused:
+                # resumed meanwhile: that start waits for this pause, and plays on
+                return
         # shairport-sync writes nothing while paused, so the stream of the player would wait
         # for audio until it stalls, and a speaker (Sonos) waiting on it is slow to take the
         # stop that silences it
@@ -2062,9 +2143,6 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             )
         except Exception as err:  # noqa: BLE001 - player code, a resume still plays on
             self.logger.warning("Could not pause player %s: %s", player_id, err)
-        finally:
-            if daemon.pausing_task is asyncio.current_task():
-                daemon.pausing_task = None
 
     def _cancel_pending_pause(self, daemon: _ReceiverDaemon) -> None:
         """Cancel the pause a flush of the AirPlay client scheduled, if it is still waiting."""
@@ -2168,25 +2246,29 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         """
         previous_sender_volume = daemon.last_sender_volume
         daemon.last_sender_volume = volume
-        # the sender reporting back a volume we just sent it (give or take rounding); in a
-        # speaker group it may first report the steps of the change (master, then speaker)
-        if daemon.last_volume_sent is not None:
-            since_sent = time.time() - daemon.last_volume_sent_at
-            if since_sent < VOLUME_STEP_WINDOW or (
-                abs(volume - daemon.last_volume_sent) <= 1 and since_sent < VOLUME_ECHO_WINDOW
-            ):
-                return
-        if previous_sender_volume == volume:
-            return
-
-        # Skip the first volume event as it's the initial sync from default_airplay_volume
-        # We don't want to override the player's current volume on startup
-        if not daemon.first_volume_event_received:
+        # A session begins with volumes nobody set just now: the default_airplay_volume of
+        # shairport-sync, then the slider's position. They must not override the player's
+        # volume, but the first change made at the sender after them counts.
+        if (
+            not daemon.first_volume_event_received
+            or not daemon.client_active
+            or time.monotonic() - daemon.client_active_since < VOLUME_START_WINDOW
+        ):
             daemon.first_volume_event_received = True
             self.logger.debug(
                 "Received initial AirPlay volume (%s%%), skipping to preserve player volume",
                 volume,
             )
+            return
+        # the sender reporting back a volume we just sent it (give or take rounding); in a
+        # speaker group it may first report the steps of the change (master, then speaker)
+        if daemon.last_volume_sent is not None:
+            since_sent = time.monotonic() - daemon.last_volume_sent_at
+            if since_sent < VOLUME_STEP_WINDOW or (
+                abs(volume - daemon.last_volume_sent) <= 1 and since_sent < VOLUME_ECHO_WINDOW
+            ):
+                return
+        if previous_sender_volume == volume:
             return
 
         # the player of the room; while the sender's rooms play as a group, every receiver
@@ -2200,10 +2282,15 @@ class BetterAirPlayReceiverProvider(PluginProvider):
             volume,
             player_id,
         )
+        daemon.last_sender_change_at = time.monotonic()
+        self.mass.create_task(self._set_player_volume(player_id, volume))
+
+    async def _set_player_volume(self, player_id: str, volume: int) -> None:
+        """Set the volume of a player to the sender's, if the player can."""
         try:
-            self.mass.create_task(self.mass.players.cmd_volume_set(player_id, volume))
-        except UnsupportedFeaturedException:
-            self.logger.debug("Player %s does not support volume control", player_id)
+            await self.mass.players.cmd_volume_set(player_id, volume)
+        except (UnsupportedFeaturedException, PlayerCommandFailed, PlayerUnavailableError) as err:
+            self.logger.debug("Could not set the volume of player %s: %s", player_id, err)
 
     def _update_source_metadata(self, daemon: _ReceiverDaemon, metadata: dict[str, Any]) -> None:
         """
@@ -2356,7 +2443,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 # its audio is used again: what waits in its pipe is from before
                 self._on_stream_start(daemon)
             daemon.follower = follower
-        if (sender.leader, sender.target) != (leader_id, target):
+        if (sender.leader, sender.target) != (leader_id, target) or (
+            # its session ended and began again before the rooms settled
+            leader.active_player_id is None
+        ):
             sender.leader, sender.target = leader_id, target
             self.logger.info(
                 "AirPlay sender %s plays to %s: playing '%s' on group %s",
@@ -2365,6 +2455,10 @@ class BetterAirPlayReceiverProvider(PluginProvider):
                 leader.airplay_name,
                 target,
             )
+            if leader.sender_paused:
+                # nothing to play yet: the resume starts it there
+                leader.active_player_id = leader.paused_player_id = target
+                return
             await self._play_on(leader, target)
 
     async def _play_rooms_apart(self, sender: SenderRooms, daemons: list[_ReceiverDaemon]) -> None:
@@ -2525,6 +2619,9 @@ class BetterAirPlayReceiverProvider(PluginProvider):
         """
         if wait:
             await asyncio.sleep(30)
+            if self._unload_called:
+                # reloaded meanwhile: the groups may be those of the new instance
+                return
         current = {sender.group_player_id for sender in self._senders.values()}
         for group_id in self._group_store.load():
             if group_id in current or self.mass.players.get_player(group_id) is None:

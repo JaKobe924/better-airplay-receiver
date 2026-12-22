@@ -437,7 +437,8 @@ class MetadataReader:
                     volume_percent = 0
                 else:
                     # Convert dB to percentage: -30dB = 0%, 0dB = 100%
-                    volume_percent = int(((airplay_volume + 30.0) / 30.0) * 100)
+                    # (rounded: -20.10 dB comes out as 32.99999 %)
+                    volume_percent = round(((airplay_volume + 30.0) / 30.0) * 100)
                     volume_percent = max(0, min(100, volume_percent))
                 self._current_metadata["volume"] = volume_percent
         except (ValueError, IndexError) as err:

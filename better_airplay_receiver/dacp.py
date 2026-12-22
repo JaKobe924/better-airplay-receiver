@@ -95,13 +95,6 @@ class DacpRemote:
             self.sender_name = sender_name.strip()
         return was_available != self.available
 
-    def clear(self) -> bool:
-        """Forget the session (it ended); return whether availability changed."""
-        was_available = self.available
-        self.dacp_id = self.active_remote = self.client_ip = self.sender_name = None
-        self._port = None
-        return was_available
-
     async def send(self, command: str) -> bytes:
         """
         Send a DACP command (e.g. "nextitem") to the sender and return its reply.

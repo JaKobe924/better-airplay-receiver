@@ -100,16 +100,6 @@ class SenderRooms:
     group_player_id: str | None = None
     group_members: list[str] = field(default_factory=list)
 
-    def add_room(self, receiver_id: str) -> None:
-        """Record that the sender streams to a receiver."""
-        if receiver_id not in self.rooms:
-            self.rooms.append(receiver_id)
-
-    def remove_room(self, receiver_id: str) -> None:
-        """Record that the sender stopped streaming to a receiver."""
-        if receiver_id in self.rooms:
-            self.rooms.remove(receiver_id)
-
 
 class GroupStore:
     """

@@ -73,12 +73,14 @@ nicht benutzt.
 - Der Lautstärkeregler jedes Raums am iPhone stellt weiter diesen Raum ein.
 - Einen Raum während der Wiedergabe dazu- oder abwählen ändert nur die Mitglieder der Gruppe.
   Wählst du den Raum ab, dessen Ton spielt, übernimmt ein anderer; das gibt eine kurze Lücke.
-- Hört das Gerät auf (alle Räume abgewählt oder gestoppt), wird die Gruppe gelöscht. Gruppen, die ein Absturz oder Neustart
-  übrig lässt, löscht das Plugin beim nächsten Start; Gruppen, die du selbst angelegt hast,
-  fasst es nie an.
+- Trennt das Gerät die Verbindung (alle Räume abgewählt), wird die Gruppe gelöscht; bei einer
+  Pause bleibt sie. Gruppen, die ein Absturz oder Neustart übrig lässt, löscht das Plugin beim
+  nächsten Start; Gruppen, die du selbst angelegt hast, fasst es nie an.
 - Ist ein Raum in Music Assistant selbst eine Gruppe, kommen ihre Lautsprecher in die
-  Gruppe des Geräts. Braucht den Anbieter „Sync Group Player“; Lautsprecher, die Music
-  Assistant nicht zusammen abspielen kann, spielen getrennt.
+  Gruppe des Geräts.
+- Lautsprecher, die Music Assistant nicht zusammen abspielen kann, bleiben in der Gruppe
+  stumm. Im Log steht dann `Music Assistant left … out of group …`.
+- Das Gruppieren braucht den Anbieter „Sync Group Player“. Fehlt er, spielt jeder Raum für sich.
 
 **Steuerung:** Solange ein iPhone streamt, zeigt Music Assistant an diesem Player die Knöpfe
 Play/Pause, Weiter und Zurück. Sie steuern die Wiedergabe auf dem iPhone, zum Beispiel in
@@ -170,6 +172,9 @@ So lässt sich die Ursache eingrenzen:
   langsamer Player-Stream). Das Plugin vergrößert die Pipe ab 0.8.2 auf 1 MiB (bei AirPlay 2
   etwa 2,7 s Ton statt der üblichen 64 KiB / 170 ms). Läuft sie trotzdem voll, hängt Music
   Assistant über Sekunden.
+- **Beides unauffällig, trotzdem Stottern:** Dann liegt es hinter Music Assistant, beim
+  Player oder seinem Netzwerk. Gegenprobe: dieselbe Musik direkt aus Music Assistant auf den
+  Lautsprecher spielen.
 
 **Synchron bleiben:** Ton, der in der Pipe wartet, spielt um genau diese Zeit später, und
 shairport-sync weiß davon nichts. Darum hält das Plugin die Pipe jedes Raums kurz, auch ohne
@@ -182,9 +187,6 @@ Diagnose:
   discarded it to stay in sync`). Das ist ein kurzer Sprung im Ton, danach ist der Raum
   wieder im Takt. Kurze Spitzen, weil Music Assistant stoßweise liest, bleiben unangetastet,
   ebenso die ersten 10 Sekunden eines Streams und Pausen.
-- **Beides unauffällig, trotzdem Stottern:** Dann liegt es hinter Music Assistant, beim
-  Player oder seinem Netzwerk. Gegenprobe: dieselbe Musik direkt aus Music Assistant auf den
-  Lautsprecher spielen.
 
 Shairport-sync gibt am Pipe-Ausgang nur einen Teil seiner Statistik aus; bei AirPlay 2
 „Buffered“ (Apple Music) ist es vor allem der minimale Pufferstand (`Min Buffer Size`).
@@ -216,8 +218,9 @@ wieder ausschalten.
    ([`airplay2/patches/shairport-sync-remote-pipe.patch`](airplay2/patches/shairport-sync-remote-pipe.patch))
    ergänzt eine Steuer-Pipe, in die das Plugin `play`, `pause`, `nextitem`, `previtem` und
    `volume N` schreibt. Eine AirPlay-2-Sitzung erkennt das Plugin am Stream-Typ
-   (`Realtime`/`Buffered`). Pause und Fortsetzen meldet das iPhone über die Abspielrate
-   (`paus`/`pres`).
+   (`Realtime`/`Buffered`). Bei `Buffered` meldet das iPhone Pause und Fortsetzen über die
+   Abspielrate (`paus`/`pres`). Bei `Realtime` beendet es zum Pausieren nur den Stream; ob es
+   pausiert oder getrennt hat, erkennt das Plugin daran, ob die Verbindung noch steht.
 
 ## AirPlay 1
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import pathlib
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -75,6 +76,9 @@ class FakePlayers:
         self.players.pop(player_id, None)
         self.calls.append(("remove", player_id))
 
+    async def cmd_volume_set(self, player_id: str, volume: int) -> None:
+        self.calls.append(("volume", player_id, volume))
+
     async def cmd_stop(self, player_id: str) -> None:
         self.calls.append(("stop", player_id))
 
@@ -120,7 +124,18 @@ def _daemon(player_id: str, client_ip: str, since: float) -> SimpleNamespace:
         realtime_stream=False,
         last_room_volume=None,
         pausing_task=None,
+        last_sender_volume=None,
+        last_sender_change_at=0.0,
+        last_volume_sent=None,
+        last_volume_sent_at=0.0,
+        metadata_reader=None,
+        stream_metadata=SimpleNamespace(title="Song", description="AirPlay: Test"),
     )
+
+
+def _create_task(coro: Any) -> asyncio.Task[Any]:
+    """Create a task as Music Assistant does: it runs up to its first wait right away."""
+    return asyncio.Task(coro, loop=asyncio.get_running_loop(), eager_start=True)
 
 
 @pytest.fixture
@@ -150,7 +165,7 @@ def plugin(mass: MusicAssistant, tmp_path: pathlib.Path) -> Any:
     instance.mass = SimpleNamespace(
         players=players,
         providers=[SimpleNamespace(domain="sync_group", instance_id="sync_group")],
-        create_task=asyncio.ensure_future,
+        create_task=_create_task,
     )
     instance.logger = SimpleNamespace(
         info=lambda *a: None, warning=lambda *a: None, debug=lambda *a: None
@@ -184,6 +199,7 @@ def plugin(mass: MusicAssistant, tmp_path: pathlib.Path) -> Any:
     instance._set_client_active = _set_client_active
     instance._clear_active_player = lambda daemon: setattr(daemon, "in_use_by_player", None)
     instance._stop_waiting = lambda daemon: None
+    instance._refresh_source_caps = lambda daemon: None
     # whether the sender keeps its connection (None: it can not be seen)
     instance.connected = True
 
@@ -330,11 +346,10 @@ async def test_a_long_pause_keeps_the_group(plugin: Any) -> None:
         plugin._handle_play_state_change(daemon, "flushed")
         plugin._handle_play_state_change(daemon, "resumed")
     assert diele.sender_paused and wohnzimmer.sender_paused
-    assert wohnzimmer.pending_pause_task is None
-    diele.pending_pause_task.cancel()
-    diele.pending_pause_task = None
-    await plugin._pause_after_flush(diele, "syncgroup_1", delay=0)
-    assert players.calls[-1] == ("pause", "syncgroup_1", "diele")
+    await _settle()
+    assert [call for call in players.calls if call[0] == "pause"] == [
+        ("pause", "syncgroup_1", "diele")
+    ]
 
     # the idle timeout passes: the session and the group stay
     plugin._handle_play_state_change(diele, "stopped")
@@ -449,7 +464,7 @@ async def test_the_pause_of_a_group_whose_stream_restarts(plugin: Any) -> None:
     diele.active_player_id = "syncgroup_1"
     # an AirPlay 1 client pauses with a flush
     diele.airplay2_session = False
-    plugin._handle_play_state_change(diele, "paused")
+    plugin._handle_play_state_change(diele, "flushed")
     assert diele.pending_pause_task is not None
     diele.pending_pause_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
@@ -499,7 +514,7 @@ async def test_a_pause_without_a_stream_type(plugin: Any) -> None:
     for state in ("paused", "flushed", "resumed"):
         plugin._handle_play_state_change(diele, state)
     assert diele.sender_paused
-    await diele.pending_pause_task
+    await _settle()
     assert plugin.mass.players.calls[-1] == ("pause", "syncgroup_1", "diele")
     assert diele.paused_player_id == "syncgroup_1"
 
@@ -671,3 +686,150 @@ async def test_connecting_again_within_the_idle_timeout(plugin: Any) -> None:
     plugin._handle_play_state_change(diele, "began")
     assert diele.client_active
     assert sessions[-1] is True
+    # the idle timeout of the ended session must not end anything twice
+    plugin.stopped.clear()
+    diele.client_active = False
+    plugin._handle_play_state_change(diele, "stopped")
+    assert plugin.stopped == []
+
+
+async def test_connecting_again_before_the_rooms_settled(plugin: Any) -> None:
+    """The group is still there and unchanged, but the source has to start on it again."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    assert plugin.started == [("diele", "syncgroup_1")]
+    # the end of the session let go of the player; the client is back before the settling
+    diele.in_use_by_player = diele.active_player_id = None
+    await plugin._apply_rooms()
+    assert plugin.started == [("diele", "syncgroup_1"), ("diele", "syncgroup_1")]
+    # nothing changed: it plays on
+    await plugin._apply_rooms()
+    assert len(plugin.started) == 2
+
+
+async def test_a_paused_sender_starts_with_its_resume(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    plugin._handle_play_state_change(diele, "paused")
+    await plugin._apply_rooms()
+    assert plugin.mass.players.created == 1
+    assert plugin.started == []
+    plugin._handle_play_state_change(diele, "unpaused")
+    await _settle()
+    assert plugin.started == [("diele", "syncgroup_1")]
+
+
+async def test_pause_play_pause_ends_paused(plugin: Any) -> None:
+    """Paused again while the first pause is under way: no start may land after it."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    order = []
+    release = asyncio.Event()
+
+    async def _pause_audio_source(player_id: str, source_id: str, instance_id: str) -> None:
+        await release.wait()
+        order.append("pause")
+
+    async def _start_playback(daemon: SimpleNamespace, player_id: str) -> None:
+        order.append("start")
+
+    plugin.mass.players.pause_audio_source = _pause_audio_source
+    plugin._start_playback = _start_playback
+    for state in ("paused", "unpaused", "paused"):
+        plugin._handle_play_state_change(diele, state)
+    release.set()
+    for _ in range(5):
+        await _settle()
+    assert order == ["pause", "pause"]
+    assert diele.sender_paused
+    plugin._handle_play_state_change(diele, "unpaused")
+    for _ in range(5):
+        await _settle()
+    assert order == ["pause", "pause", "start"]
+
+
+async def test_a_pause_waits_for_the_start_under_way(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    gate = asyncio.Event()
+
+    async def _slow() -> None:
+        await gate.wait()
+
+    diele.pending_start_task = asyncio.ensure_future(_slow())
+    plugin._handle_play_state_change(diele, "paused")
+    await _settle()
+    assert ("pause", "syncgroup_1", "diele") not in plugin.mass.players.calls
+    gate.set()
+    await _settle()
+    assert plugin.mass.players.calls[-1] == ("pause", "syncgroup_1", "diele")
+
+
+async def test_a_long_classic_pause_resumes_with_the_active_state(plugin: Any) -> None:
+    """AirPlay 1: the audio only comes once the player reads again, as in realtime."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    await plugin._apply_rooms()
+    diele.airplay2_session = False
+    diele.sender_paused = True
+    diele.paused_player_id = "syncgroup_1"
+    plugin._handle_play_state_change(diele, "stopped")
+    plugin._handle_play_state_change(diele, "playing")
+    await _settle()
+    assert not diele.sender_paused
+    assert plugin.started[-1] == ("diele", "syncgroup_1")
+    assert len(plugin.started) == 2
+
+
+async def test_the_volume_of_the_sender(plugin: Any) -> None:
+    """The volumes a session begins with are skipped, the first change after them counts."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", time.monotonic()))
+    volumes = plugin.mass.players.calls
+    plugin._handle_volume_change(diele, 100)
+    plugin._handle_volume_change(diele, 30)
+    await plugin._apply_rooms()
+    assert not [call for call in volumes if call[0] == "volume"]
+    diele.client_active_since -= 10
+    for volume in (32, 35, 40):
+        plugin._handle_volume_change(diele, volume)
+    assert volumes[-3:] == [
+        ("volume", "diele", 32),
+        ("volume", "diele", 35),
+        ("volume", "diele", 40),
+    ]
+
+
+async def test_trailing_player_updates_leave_the_sender_alone(plugin: Any) -> None:
+    """While the slider moves at the sender, the player's earlier steps do not pull it back."""
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    written = []
+
+    async def _send_pipe_command(daemon: SimpleNamespace, command: str, volume: int) -> None:
+        written.append(volume)
+
+    plugin._send_pipe_command = _send_pipe_command
+    plugin.get_config_value = lambda key: True
+    diele.remote_pipe = object()
+    await plugin._apply_rooms()
+    plugin._handle_volume_change(diele, 20)
+    plugin._handle_volume_change(diele, 30)
+    plugin._handle_volume_change(diele, 40)
+    await plugin._send_volume_to_sender(diele, 30)
+    assert written == []
+    # a change made in Music Assistant later reaches it
+    diele.last_sender_change_at -= 10
+    await plugin._send_volume_to_sender(diele, 55)
+    assert written == [55]
+
+
+async def test_a_crash_of_shairport_sync_ends_the_session(plugin: Any) -> None:
+    diele = _add(plugin, _daemon("diele", "10.0.0.1", 1.0))
+    settled = []
+    plugin._rooms_changed = lambda: settled.append(True)
+    plugin.mass.call_later = lambda *args: None
+    diele.started = SimpleNamespace(is_set=lambda: True)
+    diele.runner_error_count = 3
+    diele.runner_started_at = time.monotonic()
+    plugin._handle_runner_exit(diele)
+    assert plugin.stopped == ["diele"]
+    assert settled == [True]
+    assert diele.runner_error_count == 4
+    assert diele.stream_metadata.title == ""
